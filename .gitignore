@@ -63,3 +63,6 @@ examples/quantum-lab/build/*_run.py
 /_check_*.png
 /_shot_*.png
 /.pytest-dsl-roundtrip.json
+
+# release build output
+/dist/
