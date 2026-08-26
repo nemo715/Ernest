@@ -97,6 +97,12 @@ def test_agent_model_default_for_mock_only() -> None:
     assert Agent("a", provider="mock").to_config()["model"] == "mock-1"
 
 
+def test_agent_semantic_memory_flag() -> None:
+    cfg = Agent("a", semantic_memory=True).to_config()
+    assert cfg["semanticMemory"] is True
+    assert "semanticMemory" not in Agent("plain").to_config()
+
+
 def test_agent_real_provider_requires_model() -> None:
     """Mirrors the Go validator: non-mock providers need a model id."""
     with pytest.raises(ValueError, match="model is required for provider 'openai'"):
@@ -164,6 +170,19 @@ def test_task_depends_on_task_objects() -> None:
     assert second.to_config()["dependsOn"] == ["first"]
 
 
+def test_task_condition() -> None:
+    """Declarative skip conditions compile into the config's condition field."""
+    cfg = Task(Agent("a"), "write", condition='{{research}} contains "go"').to_config()
+    assert cfg["condition"] == '{{research}} contains "go"'
+    # Optional fields stay absent when unset.
+    assert "condition" not in Task(Agent("a"), "plain").to_config()
+
+
+def test_task_invalid_condition_raises() -> None:
+    with pytest.raises(ValueError, match="invalid condition"):
+        Task(Agent("a"), "x", condition="x > 5").to_config()
+
+
 # ---------------------------------------------------------------------------
 # Team
 # ---------------------------------------------------------------------------
@@ -212,6 +231,12 @@ def test_team_agent_refs_collects_agents() -> None:
     team = Team(leader, [a, "b"], name="t")
     refs = team.agent_refs()
     assert {r.name for r in refs} == {"lead", "a"}  # string refs are config-level
+
+
+def test_team_memory_flag() -> None:
+    cfg = Team(Agent("lead"), [Agent("a")], name="t", memory=True).to_config()
+    assert cfg["memory"] is True
+    assert "memory" not in Team(Agent("lead"), [Agent("a")], name="t").to_config()
 
 
 # ---------------------------------------------------------------------------
@@ -381,6 +406,86 @@ def test_crew_empty_name_raises() -> None:
         Crew("").to_config()
 
 
+def test_crew_memory_and_embeddings() -> None:
+    """Crew memory flags the workflow; embeddings passes through verbatim."""
+    embeddings = {"provider": "compatible", "baseUrl": "https://openrouter.ai/api/v1",
+                  "model": "openai/text-embedding-3-small", "apiKeyEnv": "OPENROUTER_API_KEY"}
+    crew = Crew(
+        "shared",
+        agents=[Agent("researcher"), Agent("writer")],
+        tasks=[
+            Task("researcher", "dig {{input}}", name="research"),
+            Task("writer", "write {{research}}", name="write", depends_on=["research"],
+                 condition='{{research}} != ""'),
+        ],
+        memory=True,
+        embeddings=embeddings,
+    )
+    cfg = crew.to_config()
+    assert cfg["workflows"][0]["memory"] is True
+    assert cfg["workflows"][0]["steps"][1]["condition"] == '{{research}} != ""'
+    assert cfg["embeddings"] == embeddings
+    # Without memory the workflow stays flagless.
+    plain = Crew("p", agents=[Agent("a")], tasks=[Task("a", "hi")]).to_config()
+    assert "memory" not in plain["workflows"][0]
+    assert "embeddings" not in plain
+
+
+def test_crew_embeddings_accepts_snake_case_keys() -> None:
+    """The embeddings dict normalizes base_url/api_key_env like Agent args."""
+    crew = Crew(
+        "shared",
+        agents=[Agent("researcher"), Agent("writer")],
+        tasks=[
+            Task("researcher", "dig {{input}}", name="research"),
+            Task("writer", "write {{research}}", name="write", depends_on=["research"]),
+        ],
+        memory=True,
+        embeddings={
+            "provider": "compatible",
+            "model": "openai/text-embedding-3-small",
+            "base_url": "https://openrouter.ai/api/v1",
+            "api_key_env": "OPENROUTER_API_KEY",
+        },
+    )
+    cfg = crew.to_config()
+    assert cfg["embeddings"] == {
+        "provider": "compatible",
+        "model": "openai/text-embedding-3-small",
+        "baseUrl": "https://openrouter.ai/api/v1",
+        "apiKeyEnv": "OPENROUTER_API_KEY",
+    }
+
+
+def test_crew_memory_conflicts_with_agent_semantic_memory() -> None:
+    crew = Crew(
+        "c",
+        agents=[Agent("a", semantic_memory=True), Agent("b")],
+        tasks=[Task("a", "one"), Task("b", "two", depends_on=["a"])],
+        memory=True,
+    )
+    with pytest.raises(ValueError, match="shared memory conflicts"):
+        crew.to_config()
+
+
+def test_crew_memory_needs_embeddings_for_non_mock() -> None:
+    crew = Crew(
+        "c",
+        agents=[Agent("a", provider="openai", model="gpt-4o-mini")],
+        tasks=[Task("a", "hi")],
+        memory=True,
+    )
+    with pytest.raises(ValueError, match="embeddings"):
+        crew.to_config()
+
+
+def test_team_memory_conflicts_with_agent_semantic_memory() -> None:
+    lead = Agent("lead", semantic_memory=True)
+    crew = Crew("c", agents=[lead, Agent("w")], teams=[Team(lead, ["w"], name="t", memory=True)])
+    with pytest.raises(ValueError, match="shared memory conflicts"):
+        crew.to_config()
+
+
 # ---------------------------------------------------------------------------
 # Round-trip against the Go validator (ernest doctor)
 # ---------------------------------------------------------------------------
@@ -424,3 +529,70 @@ def test_round_trip_workflow_with_guard_passes_go_doctor(ernest_bin: str) -> Non
     )
     proc = _doctor(crew.to_config(), ernest_bin)
     assert proc.returncode == 0, proc.stdout + proc.stderr
+
+
+def test_round_trip_crew_memory_and_condition_passes_go_doctor(ernest_bin: str) -> None:
+    """Crew-level shared memory + a conditional step compile into a
+    schema-valid ernest.json (mock providers, so no embeddings block).
+    The team opts out of memory: one agent cannot claim two different
+    shared memories (team + crew/workflow) — the Go validator rejects
+    that overlap, so this fixture keeps them disjoint."""
+    crew = Crew(
+        "shared",
+        agents=[Agent("researcher"), Agent("writer")],
+        teams=[Team("researcher", ["writer"], name="editorial")],
+        tasks=[
+            Task("researcher", "dig {{input}}", name="research"),
+            Task("writer", "write {{research}}", name="write", depends_on=["research"],
+                 condition='{{research}} contains "go"'),
+        ],
+        memory=True,
+    )
+    proc = _doctor(crew.to_config(), ernest_bin)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+
+
+def test_team_reliability_fields_compile():
+    from ernest.dsl import Agent, Team
+
+    lead = Agent(name="lead", provider="mock")
+    worker = Agent(name="worker", provider="mock")
+    judge = Agent(name="judge", provider="mock")
+    team = Team(
+        leader=lead,
+        members=[worker],
+        name="reliable",
+        max_parallel=3,
+        artifacts=True,
+        artifact_threshold=512,
+        verifier=judge,
+        verify_min_score=0.8,
+        shared_context=True,
+    )
+    cfg = team.to_config()
+    assert cfg["maxParallel"] == 3
+    assert cfg["artifacts"] is True
+    assert cfg["artifactThreshold"] == 512
+    assert cfg["verifier"] == "judge"
+    assert cfg["verifyMinScore"] == 0.8
+    assert cfg["sharedContext"] is True
+    # The verifier agent participates in agent collection.
+    assert any(a.name == "judge" for a in team.agent_refs())
+
+
+def test_team_reliability_validation():
+    import pytest
+
+    from ernest.dsl import Agent, Team
+
+    team = Team(leader=Agent(name="l", provider="mock"), members=[Agent(name="m", provider="mock")], artifact_threshold=100)
+    with pytest.raises(ValueError, match="artifact_threshold requires artifacts"):
+        team.to_config()
+
+    team2 = Team(
+        leader=Agent(name="l", provider="mock"),
+        members=[Agent(name="m", provider="mock")],
+        verify_min_score=1.5,
+    )
+    with pytest.raises(ValueError, match="within 0..1"):
+        team2.to_config()

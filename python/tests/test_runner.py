@@ -52,10 +52,14 @@ def test_find_ernest_bin_repo_root(monkeypatch: pytest.MonkeyPatch, ernest_bin: 
     assert Path(runner.find_ernest_bin()).resolve() == Path(ernest_bin).resolve()
 
 
-def test_find_ernest_bin_missing(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_find_ernest_bin_missing(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """No ERNEST_BIN, nothing on PATH/repo, empty cache, downloads disabled
+    -> a deterministic FileNotFoundError that never touches GitHub."""
     monkeypatch.delenv("ERNEST_BIN", raising=False)
+    monkeypatch.setenv("ERNEST_NO_DOWNLOAD", "1")
     monkeypatch.setattr(runner.shutil, "which", lambda _name: None)
-    monkeypatch.setattr(Path, "is_file", lambda _self: False)
+    monkeypatch.setattr(runner, "_repo_candidates", lambda: [tmp_path / "ernest.exe"])
+    monkeypatch.setattr(runner, "_cache_dir", lambda: tmp_path / "cache")
     with pytest.raises(FileNotFoundError, match="ERNEST_BIN"):
         runner.find_ernest_bin()
 

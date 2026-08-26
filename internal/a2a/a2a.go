@@ -21,12 +21,12 @@ const ProtocolVersion = "0.2"
 type MessageState string
 
 const (
-	StateWorking        MessageState = "working"
-	StateCompleted      MessageState = "completed"
-	StateFailed         MessageState = "failed"
-	StateInputRequired  MessageState = "input-required"
-	StateSubmitted      MessageState = "submitted"
-	StateCanceled       MessageState = "canceled"
+	StateWorking       MessageState = "working"
+	StateCompleted     MessageState = "completed"
+	StateFailed        MessageState = "failed"
+	StateInputRequired MessageState = "input-required"
+	StateSubmitted     MessageState = "submitted"
+	StateCanceled      MessageState = "canceled"
 )
 
 // Part is one content block of an A2A message.
@@ -168,8 +168,8 @@ func (s *Server) HandleJSONRPC(ctx context.Context, agentName string, body []byt
 			"protocolVersion": ProtocolVersion,
 			"capabilities":    map[string]any{"streaming": true, "pushNotifications": false},
 			"agentCapabilities": map[string]any{
-				"name":         agentName,
-				"streaming":    true,
+				"name":              agentName,
+				"streaming":         true,
 				"pushNotifications": false,
 			},
 		}), nil

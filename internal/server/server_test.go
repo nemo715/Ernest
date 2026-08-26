@@ -20,8 +20,10 @@ import (
 	"github.com/nemo715/Ernest/internal/audit"
 	"github.com/nemo715/Ernest/internal/core"
 	"github.com/nemo715/Ernest/internal/eval"
+	"github.com/nemo715/Ernest/internal/knowledge"
 	"github.com/nemo715/Ernest/internal/llm"
 	"github.com/nemo715/Ernest/internal/storage"
+	"github.com/nemo715/Ernest/internal/vector"
 )
 
 type emailArgs struct {
@@ -1112,6 +1114,262 @@ func TestOrchestrationEndpointsErrors(t *testing.T) {
 		Workflows: []WorkflowSpec{{Name: "bad", Steps: []WorkflowStepSpec{{Name: "s", Agent: "ghost"}}}},
 	})
 	if err == nil || !strings.Contains(err.Error(), "unknown agent") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+// TestEventDrivenWorkflowTrigger verifies the "on" trigger: a run.complete
+// event from the source agent starts the subscribed workflow in the
+// background with the source output as its input.
+func TestEventDrivenWorkflowTrigger(t *testing.T) {
+	workerMock := llm.NewMock(llm.MockConfig{Script: []llm.MockTurn{
+		{Content: "processed", FinishReason: "stop"},
+	}})
+	source := agent.New("source", llm.NewMock(llm.MockConfig{Script: []llm.MockTurn{
+		{Content: "triggered output", FinishReason: "stop"},
+	}}))
+	worker := agent.New("worker", workerMock)
+	srv, err := New(Options{
+		Agents: []*agent.Agent{source, worker},
+		Workflows: []WorkflowSpec{
+			{Name: "pipe", On: "source", Steps: []WorkflowStepSpec{
+				{Name: "process", Agent: "worker", Prompt: "process {{input}}",
+					Condition: `{{input}} != ""`},
+			}},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = srv.Close() })
+
+	// The built workflow carries the trigger and the step condition.
+	pipe := srv.workflows["pipe"]
+	if pipe.On != "source" {
+		t.Fatalf("on = %q", pipe.On)
+	}
+	if pipe.Steps[0].Condition != `{{input}} != ""` {
+		t.Fatalf("condition = %q", pipe.Steps[0].Condition)
+	}
+
+	// The workflows endpoint exposes the trigger field.
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(ts.Close)
+	resp, err := http.Get(ts.URL + "/api/workflows")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var infos []workflowInfo
+	if err := json.NewDecoder(resp.Body).Decode(&infos); err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if len(infos) != 1 || infos[0].Name != "pipe" || infos[0].On != "source" {
+		t.Fatalf("workflow infos = %+v", infos)
+	}
+
+	// Simulate the exact event streamEvents taps after a source run.
+	srv.onEvent(core.RunEvent{
+		Type:   core.EventRunComplete,
+		Agent:  "source",
+		Result: &core.RunResult{Output: "triggered output", Status: core.RunStatusCompleted},
+	})
+
+	// The trigger runs the workflow in a goroutine: poll for the
+	// worker's model call, which must carry the source output.
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if workerMock.CallCount() > 0 {
+			var saw bool
+			for _, req := range workerMock.Requests {
+				for _, m := range req.Messages {
+					if strings.Contains(m.Content, "triggered output") {
+						saw = true
+					}
+				}
+			}
+			if saw {
+				break
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("triggered workflow never ran its step: requests = %+v", workerMock.Requests)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// TestEventDrivenWorkflowNoSelfTrigger confirms a workflow whose "on"
+// matches its own name is never re-launched from its own completion.
+func TestEventDrivenWorkflowNoSelfTrigger(t *testing.T) {
+	worker := agent.New("worker", llm.NewMock(llm.MockConfig{Script: []llm.MockTurn{
+		{Content: "done", FinishReason: "stop"},
+	}}))
+	srv, err := New(Options{
+		Agents: []*agent.Agent{worker},
+		Workflows: []WorkflowSpec{
+			// "on" naming the workflow itself is tolerated here (the
+			// config layer rejects it); the runtime guard must skip it.
+			{Name: "loop", On: "loop", Steps: []WorkflowStepSpec{
+				{Name: "s", Agent: "worker"},
+			}},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = srv.Close() })
+
+	srv.onEvent(core.RunEvent{
+		Type:   core.EventRunComplete,
+		Agent:  "loop",
+		Result: &core.RunResult{Output: "x", Status: core.RunStatusCompleted},
+	})
+
+	// The workflow's own completion must not spawn another run: after a
+	// short settle window the worker's model must have zero calls.
+	time.Sleep(200 * time.Millisecond)
+	if n := srv.agents["worker"].Provider.(*llm.MockProvider).CallCount(); n != 0 {
+		t.Fatalf("self-trigger fired: %d worker calls", n)
+	}
+}
+
+// TestWSEventDrivenWorkflowTrigger verifies the WS transport also feeds
+// onEvent: a chat run that completes over /ws/chat must start the "on"
+// workflow subscribed to that agent (parity with the SSE path).
+func TestWSEventDrivenWorkflowTrigger(t *testing.T) {
+	workerMock := llm.NewMock(llm.MockConfig{Script: []llm.MockTurn{
+		{Content: "processed", FinishReason: "stop"},
+	}})
+	source := agent.New("source", llm.NewMock(llm.MockConfig{Script: []llm.MockTurn{
+		{Content: "ws triggered output", FinishReason: "stop"},
+	}}))
+	worker := agent.New("worker", workerMock)
+	srv, err := New(Options{
+		Agents: []*agent.Agent{source, worker},
+		Workflows: []WorkflowSpec{
+			{Name: "pipe", On: "source", Steps: []WorkflowStepSpec{
+				{Name: "process", Agent: "worker"},
+			}},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = srv.Close() })
+
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(ts.Close)
+	c := dialWS(t, ts)
+	_ = wsReadJSON(t, c) // ready
+
+	wsSend(t, c, map[string]any{"type": "chat", "agent": "source", "input": "go"})
+	for {
+		ev := wsReadEvent(t, c)
+		if ev.Type == core.EventRunComplete {
+			break
+		}
+	}
+
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if workerMock.CallCount() > 0 {
+			var saw bool
+			for _, req := range workerMock.Requests {
+				for _, m := range req.Messages {
+					if strings.Contains(m.Content, "ws triggered output") {
+						saw = true
+					}
+				}
+			}
+			if saw {
+				break
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("WS-triggered workflow never ran its step: requests = %+v", workerMock.Requests)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func serverTool(tools []*core.Tool, name string) *core.Tool {
+	for _, t := range tools {
+		if t.Name == name {
+			return t
+		}
+	}
+	return nil
+}
+
+// TestServerTeamSharedMemory verifies TeamSpec.Memory: leader and
+// members are served with one shared semantic-memory base whose
+// remember/recall tools cross-read.
+func TestServerTeamSharedMemory(t *testing.T) {
+	lead := agent.New("lead", llm.NewMock(llm.MockConfig{}))
+	researcher := agent.New("researcher", llm.NewMock(llm.MockConfig{}))
+	writer := agent.New("writer", llm.NewMock(llm.MockConfig{}))
+	srv, err := New(Options{
+		Agents: []*agent.Agent{lead, researcher, writer},
+		Teams:  []TeamSpec{{Name: "editorial", Leader: "lead", Members: []string{"researcher", "writer"}, Memory: true}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = srv.Close() })
+
+	wLead, wRes := srv.Agent("lead"), srv.Agent("researcher")
+	if wLead.SemanticMemory == nil || wLead.SemanticMemory != wRes.SemanticMemory {
+		t.Fatal("team memory must be shared by the served leader and members")
+	}
+	if wLead.SemanticMemory.Collection != "ernest_team_editorial" {
+		t.Fatalf("collection = %q", wLead.SemanticMemory.Collection)
+	}
+
+	remember := serverTool(wRes.Tools, "remember")
+	recall := serverTool(wLead.Tools, "recall")
+	if remember == nil || recall == nil {
+		t.Fatal("remember/recall tools missing on shared-memory participants")
+	}
+	if _, err := remember.Run(context.Background(), core.NewToolContext("researcher", "run_1"), []byte(`{"text":"the api runs on port 9000"}`)); err != nil {
+		t.Fatal(err)
+	}
+	out, err := recall.Run(context.Background(), core.NewToolContext("lead", "run_2"), []byte(`{"query":"api port"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), "port 9000") {
+		t.Fatalf("recall did not surface the member's memory: %s", data)
+	}
+}
+
+// TestServerSharedMemoryErrors covers the two failure modes of crew
+// memory on the server: conflicts with agent-level semantic memory and
+// participants whose providers cannot embed.
+func TestServerSharedMemoryErrors(t *testing.T) {
+	a := agent.New("a", llm.NewMock(llm.MockConfig{}))
+	b := agent.New("b", llm.NewMock(llm.MockConfig{}))
+	a.SemanticMemory = knowledge.New(vector.NewInMemoryStore(), a.Provider.(llm.Embedder), knowledge.ChunkOptions{})
+	_, err := New(Options{
+		Agents: []*agent.Agent{a, b},
+		Teams:  []TeamSpec{{Name: "t", Leader: "a", Members: []string{"b"}, Memory: true}},
+	})
+	if err == nil || !strings.Contains(err.Error(), "conflicts") {
+		t.Fatalf("err = %v", err)
+	}
+
+	// Anthropic providers do not implement llm.Embedder.
+	c := agent.New("c", llm.NewAnthropic(llm.AnthropicConfig{APIKey: "k", Model: "claude"}))
+	d := agent.New("d", llm.NewAnthropic(llm.AnthropicConfig{APIKey: "k", Model: "claude"}))
+	_, err = New(Options{
+		Agents:    []*agent.Agent{c, d},
+		Workflows: []WorkflowSpec{{Name: "w", Memory: true, Steps: []WorkflowStepSpec{{Name: "s", Agent: "c"}}}},
+	})
+	if err == nil || !strings.Contains(err.Error(), "supports embeddings") {
 		t.Fatalf("err = %v", err)
 	}
 }

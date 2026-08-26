@@ -3,6 +3,9 @@
 // Console shell: sticky sidebar with the bulbul wordmark, sectioned
 // navigation and a live server status, plus the content column.
 // Every console page renders inside <Shell>.
+//
+// On small screens the sidebar becomes a slide-in drawer behind a
+// scrim, toggled by the hamburger in the top bar.
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
@@ -13,7 +16,6 @@ import { BulbulLogo } from "@/components/BulbulLogo";
 const NAV = [
   { section: "Operate", links: [
     { href: "/", label: "Overview" },
-    { href: "/playground", label: "Playground" },
     { href: "/approvals", label: "Approvals" },
   ]},
   { section: "Observe", links: [
@@ -33,6 +35,7 @@ const NAV = [
 export function Shell({ children }: { children: ReactNode }) {
   const pathname = usePathname();
   const [online, setOnline] = useState<boolean | null>(null);
+  const [menuOpen, setMenuOpen] = useState(false);
 
   useEffect(() => {
     let alive = true;
@@ -48,14 +51,33 @@ export function Shell({ children }: { children: ReactNode }) {
     };
   }, []);
 
+  // Close the drawer on navigation.
+  useEffect(() => {
+    setMenuOpen(false);
+  }, [pathname]);
+
   const isActive = (href: string) =>
     href === "/" ? pathname === "/" : pathname.startsWith(href);
 
   return (
-    <div className="shell">
-      <aside className="sidebar">
+    <div className={`shell ${menuOpen ? "menu-open" : ""}`}>
+      <button
+        type="button"
+        className="menu-toggle"
+        aria-expanded={menuOpen}
+        aria-controls="sidebar"
+        aria-label={menuOpen ? "Close navigation" : "Open navigation"}
+        onClick={() => setMenuOpen((o) => !o)}
+      >
+        <span />
+        <span />
+        <span />
+      </button>
+      {menuOpen && <div className="scrim" onClick={() => setMenuOpen(false)} />}
+
+      <aside className="sidebar" id="sidebar">
         <Link href="/" className="brand" style={{ textDecoration: "none" }}>
-          <BulbulLogo size={26} />
+          <BulbulLogo size={42} />
           <span className="brand-name">
             ernest<em>·console</em>
           </span>
@@ -85,7 +107,7 @@ export function Shell({ children }: { children: ReactNode }) {
             {online === null ? "connecting…" : online ? "server online" : "server offline"}
           </div>
           <div className="mono" style={{ fontSize: 10.5 }}>
-            http://127.0.0.1:9090 · ernest 0.1.x
+            ernest console · http://127.0.0.1:9090
           </div>
         </div>
       </aside>

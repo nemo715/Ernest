@@ -26,26 +26,26 @@ type runner struct {
 	runID   string
 	started time.Time
 
-	mem      *memory.Memory
-	session  *storage.Session
+	mem       *memory.Memory
+	session   *storage.Session
 	ephemeral *storage.Session // used when memory is disabled
 
-	emit    func(core.RunEvent)
-	approvals map[string]bool // injected HITL decisions
-	usage   *core.Usage
-	iterations int
-	callCounts map[string]int // identical tool-call signature -> count (runaway detection)
-	spans   []core.TraceSpan // closed spans, in order (trace.span events)
+	emit        func(core.RunEvent)
+	approvals   map[string]bool // injected HITL decisions
+	usage       *core.Usage
+	iterations  int
+	callCounts  map[string]int   // identical tool-call signature -> count (runaway detection)
+	spans       []core.TraceSpan // closed spans, in order (trace.span events)
 	lastContext *core.RunContext // context of the most recent provider request
 }
 
 func newRunner(a *Agent, opt RunOptions) (*runner, error) {
 	r := &runner{
-		agent:     a,
-		opts:      opt,
-		runID:     newID("run"),
-		started:   time.Now(),
-		approvals: map[string]bool{},
+		agent:      a,
+		opts:       opt,
+		runID:      newID("run"),
+		started:    time.Now(),
+		approvals:  map[string]bool{},
 		callCounts: map[string]int{},
 	}
 	if !opt.SkipMemory && (a.Memory != nil || a.Store != nil) {
@@ -126,12 +126,40 @@ func (r *runner) resume(ctx context.Context, decision core.ApprovalDecision) (*c
 	if err != nil {
 		return nil, err
 	}
+	return r.resumeBound(ctx, decision)
+}
+
+// resumeShared resumes any stored session (used both after an in-process
+// HITL pause and after a process crash, where the in-memory approval
+// registry is gone but the durable session is not).
+func (a *Agent) resumeShared(ctx context.Context, sessionID string, decision core.ApprovalDecision) (*core.RunResult, error) {
+	r, err := newRunner(a, RunOptions{SessionID: sessionID})
+	if err != nil {
+		return nil, err
+	}
+	return r.resumeBound(ctx, decision)
+}
+
+// resumeBound continues from a fully loaded session: resolve the
+// approval record, execute the blocked calls, re-enter the loop.
+func (r *runner) resumeBound(ctx context.Context, decision core.ApprovalDecision) (*core.RunResult, error) {
+	var err error
+	if r.mem == nil {
+		r.mem, err = r.agent.memory(&r.opts)
+		if err != nil {
+			return nil, err
+		}
+	}
 	sess, err := r.mem.Session(ctx)
 	if err != nil {
 		return nil, err
 	}
 	r.session = sess
-	r.runID = r.session.Metadata["lastRunID"]
+	if r.runID == "" || r.opts.SessionID != "" {
+		if id := r.session.Metadata["lastRunID"]; id != "" {
+			r.runID = id
+		}
+	}
 
 	// Resolve the approval record.
 	now := time.Now().UTC()
@@ -377,6 +405,7 @@ func (r *runner) executeOne(ctx context.Context, pc storage.PendingToolCall) (co
 				Context:   are.Context,
 				Status:    "pending",
 				CreatedAt: time.Now().UTC(),
+				Risk:      core.ApprovalRisk(are.Action, call.Name),
 			}
 			r.session.PendingApprovals = append(r.session.PendingApprovals, ap)
 			r.agent.registerApproval(approvalID, r.session.ID)
@@ -416,6 +445,7 @@ func (r *runner) requestApproval(call core.ToolCall, action, summary string, ctx
 		Context:   ctxValue,
 		Status:    "pending",
 		CreatedAt: time.Now().UTC(),
+		Risk:      core.ApprovalRisk(action, call.Name),
 	}
 	r.session.PendingApprovals = append(r.session.PendingApprovals, ap)
 	r.agent.registerApproval(approvalID, r.session.ID)
@@ -568,13 +598,13 @@ func (r *runner) buildRequest(ctx context.Context) (llm.ChatRequest, error) {
 	history = capToolResults(history)
 	messages = append(messages, history...)
 	req := llm.ChatRequest{
-		Model:        r.agent.Provider.Model(),
-		Messages:     messages,
-		Tools:        r.agent.Tools,
-		Temperature:  r.opts.Temperature,
-		MaxTokens:    r.opts.MaxTokens,
-		Stop:         r.opts.Stop,
-		ResponseSchema: r.opts.ResponseSchema,
+		Model:              r.agent.Provider.Model(),
+		Messages:           messages,
+		Tools:              r.toolList(),
+		Temperature:        r.opts.Temperature,
+		MaxTokens:          r.opts.MaxTokens,
+		Stop:               r.opts.Stop,
+		ResponseSchema:     r.opts.ResponseSchema,
 		ResponseSchemaName: r.opts.ResponseSchemaName,
 	}
 	if req.Temperature == nil {
@@ -684,7 +714,29 @@ func capToolResults(in []core.Message) []core.Message {
 }
 
 func (r *runner) tools() map[string]*core.Tool {
-	return core.ToolsByName(r.agent.Tools)
+	return core.ToolsByName(r.toolList())
+}
+
+// toolList is the tool list sent to the provider and used for
+// dispatch: the agent's configured tools plus per-run injections
+// (session_history when enabled). The agent's own slice is never
+// mutated.
+func (r *runner) toolList() []*core.Tool {
+	if !r.agent.SessionHistory || r.session == nil {
+		return r.agent.Tools
+	}
+	byName := core.ToolsByName(r.agent.Tools)
+	if _, exists := byName["session_history"]; exists {
+		return r.agent.Tools
+	}
+	tools := make([]*core.Tool, 0, len(r.agent.Tools)+1)
+	tools = append(tools, r.agent.Tools...)
+	hist, err := newSessionHistoryTool(r.session)
+	if err != nil {
+		return r.agent.Tools
+	}
+	tools = append(tools, hist)
+	return tools
 }
 
 func (r *runner) optMaxIterations() int {
@@ -758,14 +810,14 @@ func (r *runner) buildResult(status core.RunStatus, out string, err error) *core
 		sessionID = r.session.ID
 	}
 	res := &core.RunResult{
-		RunID:     r.runID,
-		Status:    status,
-		Output:    out,
-		Messages:  nil,
-		Approvals: nil,
-		Usage:     r.usage,
+		RunID:      r.runID,
+		Status:     status,
+		Output:     out,
+		Messages:   nil,
+		Approvals:  nil,
+		Usage:      r.usage,
 		DurationMS: time.Since(r.started).Milliseconds(),
-		Context:   r.lastContext,
+		Context:    r.lastContext,
 		Metadata: map[string]any{
 			"agent":      r.agent.Name,
 			"iterations": r.iterations,

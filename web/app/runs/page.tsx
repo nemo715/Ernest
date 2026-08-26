@@ -71,8 +71,9 @@ export default function RunsPage() {
           title="No runs yet"
           hint={
             <>
-              Send a message from the <a href="/playground">playground</a> or with{" "}
-              <span className="mono small">ernest chat</span> — every run shows up here with its
+              Send a message with{" "}
+              <span className="mono small">ernest run</span> or the{" "}
+              <a href="/docs">HTTP API</a> — every run shows up here with its
               trace.
             </>
           }

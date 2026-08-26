@@ -6,16 +6,16 @@ import "fmt"
 type Kind string
 
 const (
-	KindAgent       Kind = "agent_error"
-	KindProvider    Kind = "provider_error"
-	KindTool        Kind = "tool_error"
+	KindAgent        Kind = "agent_error"
+	KindProvider     Kind = "provider_error"
+	KindTool         Kind = "tool_error"
 	KindToolNotFound Kind = "tool_not_found"
-	KindValidation  Kind = "validation_error"
-	KindKnowledge   Kind = "knowledge_error"
-	KindMemory      Kind = "memory_error"
-	KindMCP         Kind = "mcp_error"
-	KindInterrupt   Kind = "interrupted"
-	KindTimeout     Kind = "timeout"
+	KindValidation   Kind = "validation_error"
+	KindKnowledge    Kind = "knowledge_error"
+	KindMemory       Kind = "memory_error"
+	KindMCP          Kind = "mcp_error"
+	KindInterrupt    Kind = "interrupted"
+	KindTimeout      Kind = "timeout"
 )
 
 // Error is the typed error used across ernest. Always wrap unexpected

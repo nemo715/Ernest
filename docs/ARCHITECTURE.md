@@ -16,10 +16,12 @@ internal/server            HTTP: SSE /api/chat, WS /ws/chat, sessions, approvals
    │                        traces, audit, A2A routes, /api/teams + /api/workflows,
    │                        static playground UI
    │
-   ├─ internal/agent       One agent: tool loop, guardrails, approvals, memory
-   ├─ internal/team        Multi-agent delegation (leader → members) + sequential process
-   ├─ internal/workflow    DAG step orchestration (prompts, guards, retries)
-   ├─ internal/eval        Scenario runner for regression tests
+ ├─ internal/agent       One agent: tool loop, guardrails, approvals, memory
+ ├─ internal/team        Multi-agent delegation (leader → members) + sequential process
+ ├─ internal/workflow    DAG step orchestration (prompts, guards, retries)
+ ├─ internal/eval        Scenario runner for regression tests
+ ├─ internal/artifact    Delegated-work store: big member outputs persist,
+ │                       leaders get refs + previews (artifact_read)
    │
    ├─ internal/llm         Providers: mock, openai, compatible, anthropic, gemini
    ├─ internal/mcp         MCP client (stdio/http) + MCP server mode
@@ -119,10 +121,10 @@ environment via `apiKeyEnv` (ernest never loads `.env` itself).
 
 ## Storage & memory
 
-- `internal/storage` — `memory` (default) and `sqlite` (modernc.org, pure Go,
-  no CGO). A PostgreSQL backend (pgx) exists in `storage/postgres.go` but is
-  not yet accepted by config validation. Sessions store message history per
-  agent; `agent.Memory` persists them across runs.
+- `internal/storage` — `memory` (default), `sqlite` (modernc.org, pure Go,
+  no CGO) and `postgres` (pgx; DSN from config or `ERNEST_STORE_DSN`).
+  Sessions store message history per agent; `agent.Memory` persists them
+  across runs.
 - `internal/vector` — in-memory embedding store; Qdrant backend included.
 - `internal/knowledge` — knowledge-base ingestion and retrieval on top of
   the vector store.
@@ -131,6 +133,19 @@ environment via `apiKeyEnv` (ernest never loads `.env` itself).
 
 - **MCP client** (`internal/mcp`) — attach external tools per agent via
   `mcpServers` in `ernest.json` (stdio or HTTP transports).
+- **Session history** (`agent.SessionHistory`) — a per-run
+  `session_history` tool lets the model read its own conversation log
+  positionally (`lastN`, `from`): context lives durably in the session,
+  outside the context window, and can be re-read instead of hoarded.
+- **Approval risk** — every `approval.requested` carries a `risk` tier
+  (critical/high/medium/low from the tool name), so review queues can
+  triage by blast radius instead of first-come-first-served.
+- **Crash-proof sessions** — `Agent.WakeSession(ctx, sessionID)`
+  recovers interrupted runs from the durable store after a process
+  restart (the in-memory approval registry is gone, the session is
+  not): awaiting-HITL sessions surface their pending approvals,
+  blocked tool calls execute, orphaned turns re-drive.
+  `Agent.ResolvePending` answers approvals by session id.
 - **MCP server mode** (`ernest mcp-serve`) — the inverse: every configured
   agent becomes a tool callable from any MCP client.
 - **A2A server** (`internal/a2a`) — agent cards + JSON-RPC dispatch at
@@ -148,6 +163,30 @@ the `teams` / `workflows` arrays of `ernest.json`:
   feeding the next (deterministic, no leader model call). Sequential
   runs emit `delegate.start/end` per member and carry
   `{team, process, members[]}` metadata.
+  Hierarchical leaders also get **`delegate_batch`**: several
+  independent delegations in one tool call, run concurrently
+  (`maxParallel`, default 4) with per-member error isolation — one
+  member failing never fails the batch; the leader sees each entry's
+  status and can retry selectively. Every delegation carries an
+  optional structured contract (`objective`, `outputFormat`,
+  `context`, `boundaries`) rendered into the member's prompt; with no
+  contract fields the member receives the task verbatim.
+  With `artifacts: true`, outputs larger than `artifactThreshold`
+  (default 2000 bytes) persist in `internal/artifact` and the leader
+  receives a preview plus a reference, fetched back via the injected
+  `artifact_read` tool — large subagent results stop flowing through
+  the leader's context window.
+  With `sharedContext: true`, the team gets a provenance-carrying
+  blackboard (`internal/team` SharedContext) injected as
+  `shared_write`/`shared_read`/`shared_list` tools on the leader and
+  every member: siblings publish findings under stable keys instead of
+  duplicating work, and every read shows writer + version so
+  correlated evidence is never mistaken for independent votes.
+  With a `verifier` agent configured, the team becomes an
+  evaluator-optimizer: the answer is scored against the verifier's
+  Instructions as an LLM rubric, and below `verifyMinScore` the team
+  revises (best score wins; verification failures never fail the run).
+  The result carries `verification` metadata.
 - **Workflows**: a DAG of steps (`name`, `agent`, `prompt` with
   `{{input}}`/`{{step}}` placeholders, `dependsOn`, optional LLM-judged
   `guard` and `retries`). Independent steps run concurrently; each step
@@ -172,6 +211,10 @@ config shapes (see [PYTHON.md](PYTHON.md)).
   16 KB-capped output. Gated by `toolPolicy.enableShell` (off by
   default), **always** requires approval — a deny structurally prevents
   execution (the approval gate runs before any subprocess starts).
+  The child receives an **allowlisted env only** (`ShellEnv()`):
+  neutral variables pass, everything else — API keys included — is
+  unreachable from agent-generated commands. `ERNEST_SHELL_ENV_ALLOW`
+  opts specific variables back in.
 - `web_search` — DuckDuckGo HTML endpoint (no API key), result/snippet
   extraction with redirect decoding; `ERNEST_WEB_SEARCH_URL` overrides
   the endpoint for tests.
@@ -215,7 +258,10 @@ validate arguments **before** launching the browser.
 `internal/eval` loads scenarios (single-line JSON objects or a `scenarios`
 array; files or directories — `ernest.json` is skipped) and runs them through
 a real agent, asserting on status, tool-call counts, substrings, and outputs.
-`ernest eval` is a thin CLI wrapper, designed for CI.
+Failed results carry MAST-aligned `tags` (system-design |
+inter-agent-misalignment | task-verification | tool-failure | context-gap)
+so the failures feed and `--learn` act on classes of breakage, not raw
+strings. `ernest eval` is a thin CLI wrapper, designed for CI.
 
 ## Benchmarks
 

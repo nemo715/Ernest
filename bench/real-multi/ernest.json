@@ -1,0 +1,60 @@
+{
+  "agents": [
+    {
+      "name": "researcher",
+      "provider": "compatible",
+      "model": "openai/gpt-4o-mini",
+      "baseUrl": "https://openrouter.ai/api/v1",
+      "apiKeyEnv": "OPENROUTER_API_KEY",
+      "instructions": "You are a research agent. Use the http_fetch tool to read URLs when asked, and report ONLY facts from the fetched content.",
+      "tools": ["http_fetch"],
+      "memory": true
+    },
+    {
+      "name": "analyst",
+      "provider": "compatible",
+      "model": "openai/gpt-4o-mini",
+      "baseUrl": "https://openrouter.ai/api/v1",
+      "apiKeyEnv": "OPENROUTER_API_KEY",
+      "instructions": "You are an analysis agent. Judge facts against the source text you are given; never invent details.",
+      "tools": [],
+      "memory": true
+    },
+    {
+      "name": "reviewer",
+      "provider": "compatible",
+      "model": "openai/gpt-4o-mini",
+      "baseUrl": "https://openrouter.ai/api/v1",
+      "apiKeyEnv": "OPENROUTER_API_KEY",
+      "instructions": "You are a strict reviewer. Every verdict must cite the fetched evidence and end on one line: VERDICT: ACCEPT or VERDICT: REJECT.",
+      "tools": [],
+      "memory": true
+    }
+  ],
+  "store": { "type": "memory" },
+  "workflows": [
+    {
+      "name": "synth_report",
+      "description": "Three-agent fact pipeline: fetch, analyze, verdict.",
+      "steps": [
+        {
+          "name": "research",
+          "agent": "researcher",
+          "prompt": "Use the http_fetch tool to read https://example.com/ and report one-sentence factual summary of what the page says. Task: {{input}}"
+        },
+        {
+          "name": "analyze",
+          "agent": "analyst",
+          "dependsOn": ["research"],
+          "prompt": "Check this summary against the source and state whether it is accurate. Source summary: {{research}}"
+        },
+        {
+          "name": "verdict",
+          "agent": "reviewer",
+          "dependsOn": ["analyze"],
+          "prompt": "Decision: ended with verdict line? Research: {{research}}\nAnalysis: {{analyze}}"
+        }
+      ]
+    }
+  ]
+}

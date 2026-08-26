@@ -81,7 +81,7 @@ func Ollama(baseURL, model string) Provider {
 	})
 }
 
-func (p *openAICompat) ID() string  { return p.id }
+func (p *openAICompat) ID() string    { return p.id }
 func (p *openAICompat) Model() string { return p.cfg.Model }
 
 // ---------------------------------------------------------------------------
@@ -108,7 +108,7 @@ type oaiFunction struct {
 }
 
 type oaiToolDef struct {
-	Type     string         `json:"type"`
+	Type     string          `json:"type"`
 	Function oaiToolFunction `json:"function"`
 }
 
@@ -135,8 +135,8 @@ type oaiStreamOpts struct {
 }
 
 type oaiRespFormat struct {
-	Type       string           `json:"type"`
-	JSONSchema *oaiJSONSchema   `json:"json_schema,omitempty"`
+	Type       string         `json:"type"`
+	JSONSchema *oaiJSONSchema `json:"json_schema,omitempty"`
 }
 
 type oaiJSONSchema struct {
@@ -159,8 +159,8 @@ func toOAIMessages(messages []core.Message) []oaiMessage {
 				tcs := make([]oaiToolCallMsg, 0, len(m.ToolCalls))
 				for _, tc := range m.ToolCalls {
 					tcs = append(tcs, oaiToolCallMsg{
-						ID:   tc.ID,
-						Type: "function",
+						ID:       tc.ID,
+						Type:     "function",
 						Function: oaiFunction{Name: tc.Name, Arguments: string(tc.Arguments)},
 					})
 				}
@@ -204,7 +204,7 @@ func (p *openAICompat) buildRequest(ctx context.Context, req ChatRequest, stream
 	}
 	for _, t := range req.Tools {
 		body.Tools = append(body.Tools, oaiToolDef{
-			Type: "function",
+			Type:     "function",
 			Function: oaiToolFunction{Name: t.Name, Description: t.Description, Parameters: t.Parameters},
 		})
 	}

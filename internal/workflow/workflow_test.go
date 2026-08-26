@@ -98,9 +98,9 @@ func TestGuardSkips(t *testing.T) {
 	ran := false
 	wf := New("guards",
 		&Step{
-			Name: "skip",
+			Name:  "skip",
 			Guard: func(ctx *StepContext) (bool, error) { return false, nil },
-			Run:  func(ctx *StepContext) error { ran = true; return nil },
+			Run:   func(ctx *StepContext) error { ran = true; return nil },
 		},
 		&Step{Name: "run", DependsOn: []string{"skip"}, Run: func(ctx *StepContext) error { return nil }},
 	)

@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -22,6 +23,9 @@ import (
 type Step struct {
 	Name      string
 	DependsOn []string // step names that must finish first
+	// Condition is the declarative skip condition (compiled into Guard
+	// by Build); kept for Describe/introspection.
+	Condition string
 	// Guard decides whether the step should run at all.
 	Guard func(ctx *StepContext) (bool, error)
 	// Run performs the step's work.
@@ -54,6 +58,9 @@ type Workflow struct {
 	Steps       []*Step
 	MaxRetries  int
 	Timeout     time.Duration
+	// On makes the workflow event-driven on servers: start it whenever
+	// a run of the named agent/team/workflow completes (output = input).
+	On string
 	// Agents are named agents steps may invoke via ctx.Agent().
 	Agents map[string]*agent.Agent
 	// InitialState seeds the shared state.
@@ -123,6 +130,7 @@ func (wf *Workflow) runWithEmitter(ctx context.Context, input any, emit func(cor
 	var mu sync.Mutex
 	remaining := map[string]int{} // steps not yet started, with their dep counts
 	indegree := map[string]int{}
+	var skipped []string
 	for _, s := range wf.Steps {
 		indegree[s.Name] = len(s.DependsOn)
 		remaining[s.Name] = len(s.DependsOn)
@@ -172,6 +180,12 @@ func (wf *Workflow) runWithEmitter(ctx context.Context, input any, emit func(cor
 				return
 			}
 			if !ok {
+				// Skipped steps publish an empty output so downstream
+				// placeholders interpolate deterministically.
+				sc.Set(s.Name, "")
+				mu.Lock()
+				skipped = append(skipped, s.Name)
+				mu.Unlock()
 				emitStep(core.RunEvent{Type: core.EventStepEnd, RunID: runID, Agent: wf.Name, Step: s.Name, Data: json.RawMessage(`{"skipped":true}`)})
 				markDone(s.Name)
 				return
@@ -292,6 +306,9 @@ func (wf *Workflow) runWithEmitter(ctx context.Context, input any, emit func(cor
 		DurationMS: time.Since(started).Milliseconds(),
 		Metadata:   map[string]any{"workflow": wf.Name, "steps": len(wf.Steps)},
 	}
+	if len(skipped) > 0 {
+		res.Metadata["skipped"] = skipped
+	}
 	emitStep(core.RunEvent{Type: core.EventRunComplete, RunID: runID, Agent: wf.Name, Result: res})
 	return res, nil
 }
@@ -337,9 +354,63 @@ func (wf *Workflow) Describe() string {
 		if len(s.DependsOn) > 0 {
 			sb.WriteString(" (after " + strings.Join(s.DependsOn, ", ") + ")")
 		}
+		if s.Condition != "" {
+			sb.WriteString(" [if " + s.Condition + "]")
+		}
 		sb.WriteString("\n")
 	}
 	return sb.String()
+}
+
+var conditionRe = regexp.MustCompile(`^\{\{(\w+)\}\}(?:\s*(!?contains|==|!=)\s*"([^"]*)")?$`)
+
+// ParseCondition compiles a declarative step condition into a state
+// predicate. Supported forms:
+//
+//	{{key}}                  true when state[key] is a non-empty string
+//	{{key}} contains "lit"   true when the string value contains lit
+//	{{key}} !contains "lit"  negation of contains
+//	{{key}} == "lit"         exact equality ("" tests emptiness)
+//	{{key}} != "lit"         inequality ("" tests non-emptiness)
+//
+// Missing keys and non-string values are treated as ""/their fmt value.
+func ParseCondition(expr string) (func(state map[string]any) (bool, error), error) {
+	expr = strings.TrimSpace(expr)
+	if expr == "" {
+		return nil, core.NewError(core.KindValidation, "condition is empty")
+	}
+	m := conditionRe.FindStringSubmatch(expr)
+	if m == nil {
+		return nil, core.NewError(core.KindValidation,
+			fmt.Sprintf("invalid condition %q: use {{key}}, {{key}} contains \"lit\", {{key}} !contains \"lit\", {{key}} == \"lit\" or {{key}} != \"lit\"", expr))
+	}
+	key, op, lit := m[1], m[2], m[3]
+	return func(state map[string]any) (bool, error) {
+		v, ok := state[key]
+		if !ok {
+			v = ""
+		}
+		var s string
+		switch t := v.(type) {
+		case string:
+			s = t
+		default:
+			s = fmt.Sprintf("%v", t)
+		}
+		switch op {
+		case "":
+			return s != "", nil
+		case "contains":
+			return strings.Contains(s, lit), nil
+		case "!contains":
+			return !strings.Contains(s, lit), nil
+		case "==":
+			return s == lit, nil
+		case "!=":
+			return s != lit, nil
+		}
+		return false, nil
+	}, nil
 }
 
 func containsStr(list []string, s string) bool {
@@ -372,6 +443,12 @@ type StepSpec struct {
 	DependsOn []string
 	Retries   int
 	Guard     *GuardSpec
+	// Condition skips the step when the state predicate is false. Forms:
+	// "{{key}}" (non-empty), "{{key}} contains \"lit\"",
+	// "{{key}} !contains \"lit\"", "{{key}} == \"lit\"",
+	// "{{key}} != \"lit\"". Conditions should reference upstream steps
+	// (dependencies) — independent steps run concurrently.
+	Condition string
 }
 
 // Build constructs a workflow from declarative step specs and a named
@@ -403,6 +480,11 @@ func Build(name string, specs []StepSpec, agents map[string]*agent.Agent, maxRet
 		if sp.Guard != nil && sp.Guard.Rubric == "" {
 			return nil, core.NewError(core.KindValidation, fmt.Sprintf("step %q: guard requires a rubric", sp.Name))
 		}
+		if sp.Condition != "" {
+			if _, err := ParseCondition(sp.Condition); err != nil {
+				return nil, core.NewError(core.KindValidation, fmt.Sprintf("step %q: %v", sp.Name, err))
+			}
+		}
 	}
 	for _, sp := range specs {
 		for _, dep := range sp.DependsOn {
@@ -418,7 +500,18 @@ func Build(name string, specs []StepSpec, agents map[string]*agent.Agent, maxRet
 	wf := &Workflow{Name: name, Agents: agents, MaxRetries: maxRetries}
 	for _, sp := range specs {
 		sp := sp
-		step := &Step{Name: sp.Name, DependsOn: sp.DependsOn, Retries: sp.Retries}
+		step := &Step{Name: sp.Name, DependsOn: sp.DependsOn, Retries: sp.Retries, Condition: sp.Condition}
+		if sp.Condition != "" {
+			pred, perr := ParseCondition(sp.Condition)
+			if perr != nil {
+				return nil, core.NewError(core.KindValidation, fmt.Sprintf("step %q: %v", sp.Name, perr))
+			}
+			step.Guard = func(ctx *StepContext) (bool, error) {
+				ctx.mu.Lock()
+				defer ctx.mu.Unlock()
+				return pred(ctx.State)
+			}
+		}
 		step.Run = func(ctx *StepContext) error {
 			ag := ctx.Agent(sp.Agent)
 			if ag == nil {

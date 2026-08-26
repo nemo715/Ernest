@@ -1,0 +1,1 @@
+{"agents":[{"name":"bench-agent","provider":"compatible","model":"openai/gpt-4o-mini","baseUrl":"https://openrouter.ai/api/v1","apiKeyEnv":"OPENROUTER_API_KEY","instructions":"You are a helpful assistant. Use the http_fetch tool when asked to read a URL.","tools":["http_fetch"],"memory":true}],"store":{"type":"memory"}}

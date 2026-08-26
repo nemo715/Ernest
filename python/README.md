@@ -18,9 +18,11 @@ This package ships two things:
 pip install ernest
 ```
 
-The DSL's `run`/`doctor` commands need the `ernest` binary (Go ≥ 1.26):
-it is discovered via the `ERNEST_BIN` env var, `PATH`, or by building
-the repo root. See [PYTHON.md](../../docs/PYTHON.md) for details.
+**Self-contained**: the first `python -m ernest run` auto-downloads the
+engine binary for your platform into `~/.ernest/bin` — no Go toolchain
+required. Override with the `ERNEST_BIN` env var (or `PATH`); disable
+auto-download with `ERNEST_NO_DOWNLOAD=1` (CI, offline machines). See
+[PYTHON.md](../../docs/PYTHON.md) for details.
 
 ## Author a crew
 
@@ -38,8 +40,11 @@ crew = Crew(
     tasks=[
         Task(researcher, "Research {{input}}", name="research"),
         Task(writer, "Write from {{research}}", name="write",
-             depends_on=["research"]),
+             depends_on=["research"],
+             condition='{{research}} contains "go"'),  # skip when false
     ],
+    memory=True,          # crew-level shared remember/recall (mock: no
+                          # embeddings needed; real models: add embeddings=...)
 )
 ```
 

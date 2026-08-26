@@ -68,8 +68,9 @@ export default function OverviewPage() {
           <SkeletonRows rows={4} />
         ) : runs.length === 0 ? (
           <div className="muted small" style={{ padding: "8px 0" }}>
-            No runs yet. Start one from the{" "}
-            <Link href="/playground">playground</Link>.
+            No runs yet. Send a message with{" "}
+            <Link href="/docs">ernest run</Link> — every run shows up here
+            with its trace.
           </div>
         ) : (
           <RunTable runs={runs.slice(0, 6)} />

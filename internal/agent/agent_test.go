@@ -799,3 +799,152 @@ func TestTraceSpanEventsEmitted(t *testing.T) {
 		t.Fatalf("run metrics missing: %+v", metrics)
 	}
 }
+
+// ---------------------------------------------------------------------------
+// session_history: the model reads its own conversation log
+// ---------------------------------------------------------------------------
+
+func TestSessionHistoryToolReturnsTail(t *testing.T) {
+	store := storage.NewInMemoryStore()
+	// Turn 1 plants a fact in history (same session as turn 2).
+	p1 := mockScripted(t, []llm.MockTurn{{Content: "first answer", FinishReason: "stop"}}, llm.MockTurn{})
+	a := New("h", p1)
+	a.Store = store
+	a.SessionHistory = true
+	if _, err := a.Chat(context.Background(), "remember the word BANANA", RunOptions{SessionID: "s1"}); err != nil {
+		t.Fatal(err)
+	}
+	// Turn 2 calls the tool within the same session.
+	call := core.ToolCall{ID: "h1", Name: "session_history", Arguments: []byte(`{"lastN":4}`)}
+	p2 := mockScripted(t, []llm.MockTurn{
+		{ToolCalls: []core.ToolCall{call}, FinishReason: "tool_calls"},
+		{Content: "recovered", FinishReason: "stop"},
+	}, llm.MockTurn{})
+	a2 := New("h", p2)
+	a2.Store = store
+	a2.SessionHistory = true
+
+	res, err := a2.Chat(context.Background(), "what was the word?", RunOptions{SessionID: "s1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var histResult string
+	for _, m := range res.Messages {
+		if m.Role == core.RoleTool && m.Name == "session_history" {
+			histResult = m.Content
+		}
+	}
+	if histResult == "" {
+		t.Fatal("session_history tool never ran")
+	}
+	if !strings.Contains(histResult, "BANANA") {
+		t.Fatalf("history missing planted fact: %s", histResult)
+	}
+	if !strings.Contains(histResult, `"total"`) || !strings.Contains(histResult, `"role":"user"`) {
+		t.Fatalf("history shape wrong: %.300s", histResult)
+	}
+}
+
+func TestSessionHistoryAbsentWhenDisabled(t *testing.T) {
+	p := mockScripted(t, []llm.MockTurn{{Content: "ok", FinishReason: "stop"}}, llm.MockTurn{})
+	a := New("plain", p)
+	a.Store = storage.NewInMemoryStore()
+	if _, err := a.Chat(context.Background(), "hi"); err != nil {
+		t.Fatal(err)
+	}
+	for _, req := range p.Requests {
+		for _, tool := range req.Tools {
+			if tool.Name == "session_history" {
+				t.Fatal("session_history must not be injected when disabled")
+			}
+		}
+	}
+}
+
+// ---------------------------------------------------------------------------
+// WakeSession / ResolvePending: crash-proof durability
+// ---------------------------------------------------------------------------
+
+func TestWakeResumesAwaitingApprovalAfterRestart(t *testing.T) {
+	store := storage.NewInMemoryStore()
+	// First life: the run pauses on an approval gate.
+	p1 := mockScripted(t, []llm.MockTurn{
+		{ToolCalls: []core.ToolCall{{ID: "c1", Name: "calculator", Arguments: []byte(`{"expression":"2+2"}`)}}, FinishReason: "tool_calls"},
+	}, llm.MockTurn{})
+	a1 := New("calc", p1)
+	a1.Store = store
+	a1.Tools = []*core.Tool{core.Calculator}
+	a1.RequireApprovalTools = []string{"calculator"}
+	res, err := a1.Chat(context.Background(), "what is 2+2?", RunOptions{SessionID: "s-crash"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Status != core.RunStatusAwaitingApproval || len(res.Approvals) != 1 {
+		t.Fatalf("first life = %s (%d approvals)", res.Status, len(res.Approvals))
+	}
+
+	// Restart: a fresh agent instance over the same store has no
+	// in-memory approval registry.
+	p2 := mockScripted(t, []llm.MockTurn{{Content: "2+2 is 4", FinishReason: "stop"}}, llm.MockTurn{})
+	a2 := New("calc", p2)
+	a2.Store = store
+
+	wake, err := a2.WakeSession(context.Background(), "s-crash")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if wake.Status != core.RunStatusAwaitingApproval || len(wake.Approvals) != 1 {
+		t.Fatalf("wake = %s (%d approvals)", wake.Status, len(wake.Approvals))
+	}
+
+	final, err := a2.ResolvePending(context.Background(), "s-crash", core.ApprovalDecision{
+		ApprovalID: wake.Approvals[0].ID, Approved: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if final.Status != core.RunStatusCompleted || !strings.Contains(final.Output, "4") {
+		t.Fatalf("final = %s %q (%s)", final.Status, final.Output, final.Error)
+	}
+}
+
+func TestResolvePendingRejectsUnknownSession(t *testing.T) {
+	a := New("calc", mockScripted(t, nil, llm.MockTurn{}))
+	a.Store = storage.NewInMemoryStore()
+	if _, err := a.ResolvePending(context.Background(), "ghost", core.ApprovalDecision{ApprovalID: "ap"}); err == nil {
+		t.Fatal("unknown session must error")
+	}
+}
+
+func TestWakeRedrivesOrphanedToolCallTurns(t *testing.T) {
+	store := storage.NewInMemoryStore()
+	// Simulate a crash right after the model answered with a tool call:
+	// the session ends on an unanswered assistant turn.
+	sess := storage.NewSession("s-orphan", "calc", "test-user")
+	sess.Metadata["lastRunID"] = "run_orphan"
+	sess.Messages = []core.Message{
+		core.NewUserMessage("what is 9*9?"),
+		core.NewAssistantMessage("", []core.ToolCall{{ID: "x1", Name: "calculator", Arguments: []byte(`{"expression":"9*9"}`)}}),
+	}
+	if err := store.Save(context.Background(), sess); err != nil {
+		t.Fatal(err)
+	}
+
+	p := mockScripted(t, []llm.MockTurn{{Content: "recovered: 81", FinishReason: "stop"}}, llm.MockTurn{})
+	a := New("calc", p)
+	a.Store = store
+	a.Tools = []*core.Tool{core.Calculator}
+
+	res, err := a.WakeSession(context.Background(), "s-orphan")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Status != core.RunStatusCompleted || !strings.Contains(res.Output, "recovered") {
+		t.Fatalf("res = %s %q (%s)", res.Status, res.Output, res.Error)
+	}
+	// The stale pair was sanitized from the request; the model was
+	// re-asked exactly once and answered.
+	if p.CallCount() != 1 {
+		t.Fatalf("provider calls = %d, want 1", p.CallCount())
+	}
+}

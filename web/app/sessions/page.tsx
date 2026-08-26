@@ -55,8 +55,9 @@ export default function SessionsPage() {
           title="No sessions yet"
           hint={
             <>
-              Start one from the <a href="/playground">playground</a> — or keep using{" "}
-              <span className="mono small">ernest chat</span>, which saves its own sessions.
+              Start one with{" "}
+              <span className="mono small">ernest run</span> — sessions are durable and
+              resumable across calls.
             </>
           }
         />

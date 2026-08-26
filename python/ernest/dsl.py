@@ -24,10 +24,15 @@ the real binary via :mod:`ernest.runner`.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Union
 
 VALID_PROCESSES = ("hierarchical", "sequential")
+
+# Mirrors workflow.ParseCondition in the Go engine: declarative step
+# skip conditions over the shared state.
+CONDITION_RE = re.compile(r'^\{\{(\w+)\}\}(?:\s*(!?contains|==|!=)\s*"([^"]*)")?$')
 
 AgentRef = Union["Agent", str]
 
@@ -63,6 +68,8 @@ class Agent:
         memory: persist sessions (requires a session store).
         knowledge: optional dict in the config's ``knowledge`` shape
             (see the ernest.json docs), passed through verbatim.
+        semantic_memory: add the remember/recall tools backed by a
+            per-agent vector collection (``semanticMemory``).
         max_iterations: cap on the agent's tool-use loop.
     """
 
@@ -78,6 +85,7 @@ class Agent:
     tool_policy: Optional[Dict[str, Any]] = None
     memory: bool = True
     knowledge: Optional[Dict[str, Any]] = None
+    semantic_memory: bool = False
     max_iterations: Optional[int] = None
 
     def to_config(self) -> Dict[str, Any]:
@@ -112,6 +120,8 @@ class Agent:
             cfg["memory"] = False
         if self.knowledge is not None:
             cfg["knowledge"] = dict(self.knowledge)
+        if self.semantic_memory:
+            cfg["semanticMemory"] = True
         if self.max_iterations is not None:
             cfg["maxIterations"] = self.max_iterations
         return cfg
@@ -151,6 +161,11 @@ class Task:
         depends_on: tasks (or step names) that must finish first.
             When omitted, tasks in a :class:`Crew` chain in order.
         retries: retry count on retryable failures.
+        condition: optional skip condition over the shared state
+            (``condition``). Forms: "{{key}}", "{{key}} contains \"lit\"",
+            "{{key}} !contains \"lit\"", "{{key}} == \"lit\"",
+            "{{key}} != \"lit\"". A false condition skips the step and
+            publishes an empty output.
     """
 
     agent: AgentRef
@@ -159,6 +174,7 @@ class Task:
     guard: Optional[Guard] = None
     depends_on: List[Union["Task", str]] = field(default_factory=list)
     retries: int = 0
+    condition: Optional[str] = None
 
     def step_name(self) -> str:
         if self.name:
@@ -178,6 +194,15 @@ class Task:
             cfg["dependsOn"] = deps
         if self.retries:
             cfg["retries"] = self.retries
+        if self.condition is not None:
+            expr = self.condition.strip()
+            if not CONDITION_RE.match(expr):
+                raise ValueError(
+                    f"task {self.step_name()!r}: invalid condition {self.condition!r} "
+                    '(use {{key}}, {{key}} contains "lit", {{key}} !contains "lit", '
+                    '{{key}} == "lit" or {{key}} != "lit")'
+                )
+            cfg["condition"] = expr
         return cfg
 
 
@@ -201,6 +226,16 @@ class Team:
     process: str = "hierarchical"
     instructions: str = ""
     max_iterations: Optional[int] = None
+    memory: bool = False
+    # Reliability surface (mirrors the Go config): parallel fan-out,
+    # delegated-work artifacts, an evaluator-optimizer verifier, and a
+    # provenance-carrying shared blackboard.
+    max_parallel: Optional[int] = None
+    artifacts: bool = False
+    artifact_threshold: Optional[int] = None
+    verifier: Optional[AgentRef] = None
+    verify_min_score: Optional[float] = None
+    shared_context: bool = False
 
     def to_config(self) -> Dict[str, Any]:
         process = (self.process or "hierarchical").lower()
@@ -220,6 +255,28 @@ class Team:
             cfg["instructions"] = self.instructions
         if self.max_iterations is not None:
             cfg["maxIterations"] = self.max_iterations
+        if self.memory:
+            cfg["memory"] = True
+        if self.max_parallel is not None:
+            if self.max_parallel < 0:
+                raise ValueError(f"team {self.name!r}: max_parallel must be >= 0")
+            cfg["maxParallel"] = self.max_parallel
+        if self.artifacts:
+            cfg["artifacts"] = True
+            if self.artifact_threshold is not None:
+                if self.artifact_threshold < 0:
+                    raise ValueError(f"team {self.name!r}: artifact_threshold must be >= 0")
+                cfg["artifactThreshold"] = self.artifact_threshold
+        elif self.artifact_threshold is not None:
+            raise ValueError(f"team {self.name!r}: artifact_threshold requires artifacts=True")
+        if self.verifier is not None:
+            cfg["verifier"] = _agent_name(self.verifier)
+        if self.verify_min_score is not None:
+            if not 0 <= self.verify_min_score <= 1:
+                raise ValueError(f"team {self.name!r}: verify_min_score must be within 0..1")
+            cfg["verifyMinScore"] = self.verify_min_score
+        if self.shared_context:
+            cfg["sharedContext"] = True
         return cfg
 
     def agent_refs(self) -> List[Agent]:
@@ -229,6 +286,8 @@ class Team:
         for m in self.members:
             if isinstance(m, Agent):
                 refs.append(m)
+        if isinstance(self.verifier, Agent):
+            refs.append(self.verifier)
         return refs
 
 
@@ -247,6 +306,8 @@ class Crew:
     agents: List[Agent] = field(default_factory=list)
     teams: List[Team] = field(default_factory=list)
     tasks: List[Task] = field(default_factory=list)
+    memory: bool = False
+    embeddings: Optional[Dict[str, Any]] = None
 
     def collect_agents(self) -> Dict[str, Agent]:
         by_name: Dict[str, Agent] = {}
@@ -285,6 +346,13 @@ class Crew:
             for m in tcfg["members"]:
                 if m not in agents:
                     raise ValueError(f"team {t.name!r}: unknown member {m!r}")
+            if tcfg.get("memory"):
+                _validate_shared_memory(
+                    f"team {t.name!r}", [tcfg["leader"], *tcfg["members"]], agents, self.embeddings
+                )
+            v = tcfg.get("verifier")
+            if v and v not in agents:
+                raise ValueError(f"team {t.name!r}: unknown verifier {v!r}")
             team_cfgs.append(tcfg)
 
         workflow_cfgs: List[Dict[str, Any]] = []
@@ -311,17 +379,38 @@ class Crew:
                 step_cfgs.append(cfg)
                 prev = cfg["name"]
             _raise_on_cycle(step_cfgs)
-            workflow_cfgs.append({"name": self.name, "steps": step_cfgs})
+            workflow_cfg: Dict[str, Any] = {"name": self.name, "steps": step_cfgs}
+            if self.memory:
+                _validate_shared_memory(
+                    f"crew {self.name!r}", [s["agent"] for s in step_cfgs], agents, self.embeddings
+                )
+                workflow_cfg["memory"] = True
+            workflow_cfgs.append(workflow_cfg)
 
         cfg: Dict[str, Any] = {
             "agents": agent_cfgs,
             "store": {"type": "memory"},
         }
+        if self.embeddings is not None:
+            cfg["embeddings"] = _normalize_embeddings(self.embeddings)
         if team_cfgs:
             cfg["teams"] = team_cfgs
         if workflow_cfgs:
             cfg["workflows"] = workflow_cfgs
         return cfg
+
+
+def _normalize_embeddings(embeddings: Dict[str, Any]) -> Dict[str, Any]:
+    """Translate snake_case convenience keys to the config's camelCase.
+
+    ``Agent`` accepts ``base_url``/``api_key_env`` and emits
+    ``baseUrl``/``apiKeyEnv``; the ``embeddings`` dict does the same so
+    both spellings work (camelCase keys pass through untouched).
+    """
+    return {
+        {"base_url": "baseUrl", "api_key_env": "apiKeyEnv"}.get(k, k): v
+        for k, v in embeddings.items()
+    }
 
 
 def _raise_on_cycle(steps: List[Dict[str, Any]]) -> None:
@@ -342,3 +431,28 @@ def _raise_on_cycle(steps: List[Dict[str, Any]]) -> None:
                 queue.append(nxt)
     if processed != len(steps):
         raise ValueError("task graph contains a dependency cycle")
+
+
+def _validate_shared_memory(
+    scope: str,
+    participants: List[str],
+    agents: Dict[str, Agent],
+    embeddings: Optional[Dict[str, Any]],
+) -> None:
+    """Mirror the Go validator's crew-memory rules: no participant may
+    already run its own semantic memory, and non-mock participants need
+    an embeddings config."""
+    for name in participants:
+        ag = agents.get(name)
+        if ag is not None and ag.semantic_memory:
+            raise ValueError(
+                f"{scope} shared memory conflicts with agent {name!r} which already has semantic_memory"
+            )
+    if embeddings is not None:
+        return
+    for name in participants:
+        ag = agents.get(name)
+        if ag is not None and (ag.provider or "mock").lower() != "mock":
+            raise ValueError(
+                f"{scope} shared memory needs an embeddings config when participants are not on the mock provider"
+            )

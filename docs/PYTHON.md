@@ -31,7 +31,8 @@ researcher = Agent(
     instructions="You research topics.",
     tools=["web_search", "file_read", "file_write"],
     max_iterations=8,
-    memory=True,
+    memory=True,                       # multi-turn session memory
+    semantic_memory=True,              # per-agent remember / recall tools
 )
 ```
 
@@ -55,8 +56,14 @@ write = Task(
     depends_on=[research],            # task object or step name
     guard=Guard(rubric="Must cite the research findings.", min_score=0.7),
     retries=1,
+    condition='{{research}} contains "go"',   # skipped at runtime when false
 )
 ```
+
+`condition` is validated at authoring time (`ValueError` on bad syntax)
+and again by the Go engine. Supported forms: `{{key}}` (non-empty),
+`{{key}} contains "lit"`, `{{key}} !contains "lit"`, `{{key}} == "lit"`,
+`{{key}} != "lit"`. A skipped step's output is `""`.
 
 When no task declares `depends_on`, tasks chain in declaration order.
 
@@ -79,14 +86,37 @@ crew = Crew(
             leader="researcher",       # Agent object or name
             members=[writer],
             process="sequential",      # or "hierarchical" (default)
+            memory=True,               # crew-level shared remember/recall
         )
     ],
     tasks=[
         Task(researcher, "Research {{input}}", name="research"),
         Task(writer, "Write from {{research}}", name="write", depends_on=["research"]),
     ],
+    memory=True,                       # same, for the task workflow
+    embeddings={
+        "provider": "compatible",
+        "model": "openai/text-embedding-3-small",
+        "base_url": "https://openrouter.ai/api/v1",
+        "api_key_env": "OPENROUTER_API_KEY",
+    },
 )
 ```
+
+Crew/team `memory=True` wires one shared `remember`/`recall` store for
+every participant (`ernest_team_<name>` / `ernest_workflow_<name>`).
+Rules mirror the Go validator: participants can't also set agent-level
+`semantic_memory` (ValueError at compile time), and non-mock participants
+need `embeddings` (mock crews embed deterministically without it). The
+`embeddings` dict accepts both snake_case (`base_url`, `api_key_env`) and
+camelCase (`baseUrl`, `apiKeyEnv`) keys — the DSL normalizes to the Go
+config shape either way.
+
+Hierarchical teams also accept the reliability fields (same names as
+the Go config): `max_parallel`, `artifacts` + `artifact_threshold`,
+`verifier` + `verify_min_score`, and `shared_context` — parallel
+fan-out with per-member error isolation, delegated-work artifacts,
+the evaluator-optimizer quality loop, and the provenance blackboard.
 
 ### Run it
 
@@ -106,17 +136,24 @@ python -m ernest doctor crew.py --json
 ```
 
 The CLI discovers the `ernest` binary in this order: `ERNEST_BIN` env
-var → `PATH` → repository root (`go build ./cmd/ernest`). Set
-`PYTHONPATH` to the repo's `python/` dir (or `pip install ./python`)
-when running from source.
+var → `PATH` → repository root (`go build ./cmd/ernest`) → cached
+`~/.ernest/bin` → **auto-download** from the project's GitHub releases
+into the cache. So `pip install ernest` is self-contained: the first
+`python -m ernest run` fetches the right binary for your platform — no
+Go toolchain required. Set `ERNEST_NO_DOWNLOAD=1` to disable
+auto-download (useful for CI and offline machines). Set `PYTHONPATH`
+to the repo's `python/` dir (or `pip install ./python`) when running
+from source.
 
 ### Validation (fail fast in Python)
 
 `to_config()` raises `ValueError` with a specific message on: unknown
 team process, empty team members, duplicate agent/team/step names,
 references to unknown agents, dependency cycles (Kahn's check), missing
-crew/team names. The Go engine re-validates everything in
-`python -m ernest doctor`.
+crew/team names, invalid step `condition` syntax, and shared-memory
+conflicts (agent `semantic_memory` vs team/crew `memory`, or missing
+`embeddings` for non-mock participants). The Go engine re-validates
+everything in `python -m ernest doctor`.
 
 ---
 
@@ -171,11 +208,11 @@ values); results are typed `RunResult`/`RunTrace`. Errors are typed too:
 
 | Symbol | What it is |
 |---|---|
-| `Agent(name, provider, model, base_url, api_key_env, instructions, description, tools, tool_sandbox, tool_policy, memory, knowledge, max_iterations)` | One agent; compiles to the `agents` array |
-| `Task(agent, prompt, name, guard, depends_on, retries)` | One workflow step |
+| `Agent(name, provider, model, base_url, api_key_env, instructions, description, tools, tool_sandbox, tool_policy, memory, semantic_memory, knowledge, max_iterations)` | One agent; compiles to the `agents` array |
+| `Task(agent, prompt, name, guard, depends_on, retries, condition)` | One workflow step (with optional skip condition) |
 | `Guard(rubric, min_score=0.7)` | LLM-judged quality gate on a step output |
-| `Team(leader, members, name, description, process, instructions, max_iterations)` | One config team (`hierarchical` \| `sequential`) |
-| `Crew(name, agents, teams, tasks)` | Top-level document → `ernest.json` |
+| `Team(leader, members, name, description, process, instructions, max_iterations, memory, max_parallel, artifacts, artifact_threshold, verifier, verify_min_score, shared_context)` | One config team (`hierarchical` \| `sequential`); `memory=True` = shared crew memory |
+| `Crew(name, agents, teams, tasks, memory, embeddings)` | Top-level document → `ernest.json` |
 | `python -m ernest run file.py [--team N] [--workflow N] --input ... [--json]` | Compile + run on the Go engine |
 | `python -m ernest doctor file.py [--json]` | Validate (Go engine) + print compiled config |
 | `ErnestClient(base_url)` / `AsyncErnestClient(base_url)` | HTTP API clients |

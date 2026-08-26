@@ -3,8 +3,8 @@
 This guide follows the workflow a real user follows after installing ernest:
 build → scaffold → configure → validate → run. Everything here uses the public
 CLI (`ernest init`, `ernest new`, `ernest run`, `ernest playground`,
-`ernest doctor`, `ernest eval`, `ernest replay`, `ernest mcp-serve`) and the declarative
-`ernest.json` format.
+`ernest doctor`, `ernest eval`, `ernest replay`, `ernest mcp-serve`, `ernest mcp`)
+and the declarative `ernest.json` format.
 
 ---
 
@@ -88,6 +88,7 @@ Agent fields:
 | `tools` | Built-in tool names to enable |
 | `mcpServers` | Names from `mcpServers` to attach as tools |
 | `memory` | `true` to persist sessions (requires `store`) |
+| `semanticMemory` | `true` for the per-agent `remember` / `recall` tools |
 
 ### OpenRouter example
 
@@ -211,10 +212,107 @@ step an agent + prompt.
 Team fields: `name`, `leader`, `members` (agent names), `process`
 (`hierarchical` default — the leader delegates via a built-in `delegate`
 tool, or `sequential` — members run in declaration order, each output
-feeding the next), plus optional `maxIterations` and `instructions`.
+feeding the next), plus optional `maxIterations`, `instructions` and
+`memory` (crew-level shared memory, see below).
+
+Hierarchical teams get the reliability surface:
+
+- **`delegate_batch`** — the leader can hand several *independent*
+  tasks to members in one call; they run concurrently
+  (`"maxParallel": 4` caps fan-out) with per-member error isolation:
+  one member failing never fails the batch.
+- **Structured contracts** — every delegation accepts optional
+  `objective`, `outputFormat`, `context` and `boundaries` fields,
+  rendered into the member's prompt. Vague delegation (members
+  duplicating work) is the dominant multi-agent failure mode; fill
+  the contract and it stops.
+- **`"artifacts": true`** — outputs above `artifactThreshold`
+  (default 2000 bytes) persist as artifacts; the leader gets a
+  preview plus a reference and an `artifact_read` tool instead of
+  every full text flowing through its context window.
+- **`"verifier"` + `"verifyMinScore"`** — an evaluator-optimizer
+  loop: after synthesis the verifier agent scores the answer against
+  its instructions-as-rubric (0..1); below threshold the team
+  revises once per round and keeps the better score. Verification
+  failures never fail the run — results carry `verification`
+  metadata either way.
+- **`"sharedContext": true`** — a provenance-carrying blackboard:
+  leader and members get `shared_write`/`shared_read`/`shared_list`
+  tools so siblings publish findings under stable keys instead of
+  re-deriving them. Every read shows writer + version, so correlated
+  evidence is never counted as independent votes.
+
 Workflow step fields: `name`, `agent`, `prompt` (with `{{input}}` and
-`{{stepName}}` placeholders), `dependsOn`. Steps without dependencies may
+`{{stepName}}` placeholders), `dependsOn`, `condition` (conditional
+routing, see below), `guard`, `retries`. Workflow fields: `maxRetries`,
+`on` (event trigger) and `memory`. Steps without dependencies may
 run concurrently.
+
+### Conditional routing & event-driven workflows
+
+A step can carry a declarative `condition`: when false, the step is
+skipped at runtime — its output becomes `""` and the run streams
+`step.end` with `{"skipped":true}` so downstream steps (and you) can
+branch on it. Conditions compare against the workflow's step outputs:
+
+```json
+{ "name": "write", "agent": "writer", "prompt": "Write from {{research}}",
+  "dependsOn": ["research"], "condition": "{{research}} contains \"go\"" }
+```
+
+Supported forms:
+
+| Form | Meaning |
+|---|---|
+| `{{key}}` | True when the step output is non-empty |
+| `{{key}} contains "lit"` | True when the output contains the literal |
+| `{{key}} !contains "lit"` | Negated `contains` |
+| `{{key}} == "lit"` / `{{key}} != "lit"` | Exact equality / inequality |
+
+Invalid conditions fail `ernest doctor` (and the Python DSL) at authoring
+time, not at run time.
+
+A whole workflow can be **event-driven**: on the playground server,
+`"on": "<name>"` starts the workflow automatically whenever a run of the
+named agent, team or workflow completes — its output becomes the
+workflow input. Self-triggers are ignored (config and runtime).
+
+```json
+{ "name": "digest", "on": "editorial", "steps": [
+    { "name": "summarize", "agent": "writer", "prompt": "Summarize {{input}}" } ] }
+```
+
+### Quality gates & retry (self-healing steps)
+
+A step can carry an LLM-judged quality gate and a retry budget — the
+workflow self-corrects instead of shipping bad output:
+
+```json
+{
+  "name": "pipeline",
+  "maxRetries": 2,
+  "steps": [
+    {
+      "name": "research",
+      "agent": "researcher",
+      "prompt": "Research {{input}}",
+      "retries": 1,
+      "guard": {
+        "rubric": "Must cite at least one source and stay on-topic.",
+        "minScore": 0.7
+      }
+    }
+  ]
+}
+```
+
+`guard` scores the step output against the rubric with a second model
+call (the step's agent provider; default `minScore` 0.7) and fails the
+step below the threshold. Provider and timeout errors are retried
+(`retries` per step, `maxRetries` workflow-wide) before the workflow
+aborts. Guard verdicts and retry attempts appear in the per-step run
+trace, so a workflow never silently ships sub-threshold output. Mock
+providers cannot judge — guarded steps need a real (or scripted) model.
 
 Run them from the CLI or the server:
 
@@ -256,6 +354,8 @@ Built-in tools are enabled per agent via `"tools"`:
 | `browser_navigate`, `browser_read`, `browser_click`, `browser_type`, `browser_screenshot` | Drive a shared headless Edge/Chrome window (CDP, lazy launch) | Requires approval by default (opt out via `toolPolicy.autoApprove`) |
 | `browser` | Legacy single-tool browser (action enum) | Runs freely |
 | `a2a_call` | Call another agent (used by teams) | — |
+| `remember`, `recall` | Vector-backed semantic memory per agent | Enabled via `"semanticMemory": true` |
+| `delegate` | Hand a task to a team member | Auto-injected into team leaders |
 
 ```json
 "tools": ["calculator", "http_fetch", "now", "file_read", "file_write", "web_search"]
@@ -286,9 +386,54 @@ tools from the default approval set (but can never include `shell_exec`);
 when `shell_exec` is enabled. Everything else — databases, SaaS APIs,
 anything — attaches via **MCP servers** (next section).
 
+### Semantic memory
+
+Set `"semanticMemory": true` on an agent to add the `remember` / `recall`
+tools backed by a per-agent vector collection (in-memory by default,
+Qdrant when `store.type` is qdrant). The agent decides what to store
+and when to recall; retrieval is by semantic similarity.
+
+```json
+{ "name": "assistant", "semanticMemory": true, "...": "..." }
+```
+
 ### MCP servers
 
-Attach any MCP server's tools to an agent:
+Attach any MCP server's tools to an agent — or pick one from the
+curated catalog and wire it up in one command:
+
+```bash
+ernest mcp list                                   # the catalog
+ernest mcp add filesystem --attach assistant --arg C:\data
+ernest mcp add github --attach-all                # every agent
+```
+
+`ernest mcp add` merges only the `mcpServers` array (idempotent —
+re-adding replaces the same server in place) and leaves everything else
+in `ernest.json` untouched. Attach with `--attach a,b` / `--attach-all`,
+append extra arguments with repeatable `--arg`, or override the endpoint
+with `--url` / `--command`. For servers that need tokens (github, slack,
+brave-search, exa) the command reminds you which env vars to set.
+
+The catalog covers the most popular servers out of the box:
+
+| Name | What it does |
+|---|---|
+| `filesystem` | Read/write files in an allowed directory |
+| `fetch` | Fetch web pages as markdown |
+| `memory` | Knowledge-graph memory across sessions |
+| `time` | Time and timezone conversions |
+| `git` | Git operations on a local repository |
+| `sqlite` / `postgres` | Query local databases |
+| `puppeteer` | Headless Chrome: browse, click, screenshot |
+| `sequential-thinking` | Structured multi-step reasoning |
+| `github` | Repos, issues and PRs |
+| `slack` | Channels, messages and users |
+| `brave-search` / `exa` | Web search |
+| `context7` | Up-to-date library docs (HTTP) |
+| `everything` | Reference server for testing |
+
+Declared manually, the same servers look like this:
 
 ```json
 {
@@ -311,6 +456,100 @@ Attach any MCP server's tools to an agent:
 }
 ```
 
+### Custom tools (Go)
+
+Register your own tools with the public Go API — typed args, JSON
+schema generated from the struct, and human approval from inside the
+tool:
+
+```go
+type stockArgs struct {
+	Symbol string `json:"symbol"`
+}
+
+tool := core.MustTool[stockArgs]("stock_price",
+	"Current price for a stock symbol.",
+	func(ctx context.Context, tc *core.ToolContext, args stockArgs) (any, error) {
+		// Pause the run until a human approves or rejects.
+		if err := tc.RequestApproval("buy", "Order 10 shares of "+args.Symbol, nil); err != nil {
+			return nil, err
+		}
+		return fetchPrice(args.Symbol)
+	})
+
+agent := agent.New("trader", provider)
+agent.Tools = append(agent.Tools, tool)
+```
+
+Every tool — built-in, custom, or MCP — shares the same lifecycle:
+the model emits `tool.call`, the tool runs (or pauses on approval),
+and the result streams back as `tool.result`.
+
+### Memory & knowledge
+
+Four layers:
+
+1. **Session memory** — multi-turn continuity. `"memory": true` (requires
+   `store`) persists sessions; resume any session by id, or skip memory
+   for stateless calls:
+
+   ```bash
+   ernest.exe run -session <session-id> -input "and now double that"
+   ernest.exe run -no-memory -input "hi"
+   ```
+
+2. **Semantic memory** — the `remember` / `recall` tools (above).
+
+3. **Knowledge (RAG)** — ground answers in your own files. Chunks are
+   embedded at startup and the most relevant are injected into every run
+   (audited via `contextContains`):
+
+   ```json
+   {
+     "name": "assistant",
+     "knowledge": { "sources": ["docs/"], "topK": 4 },
+     "embeddings": {
+       "provider": "compatible",
+       "model": "openai/text-embedding-3-small",
+       "baseUrl": "https://openrouter.ai/api/v1",
+       "apiKeyEnv": "OPENROUTER_API_KEY"
+     }
+   }
+   ```
+
+   `sources` are files or directories (`*.md` / `*.txt`, recursive);
+   relative paths resolve against the config file's directory. `topK`
+   clamps 1..20 (default 4). `embeddings` is required for non-mock
+   providers (mock agents get a deterministic local embedder). The exact
+   assembled prompt — instructions plus retrieved chunks — is visible
+   per run in the console (Context tab) and via `GET /api/runs/{id}/trace`.
+
+4. **Crew-level shared memory** — one `remember` / `recall` store shared
+   by every member of a team or workflow. Set `"memory": true` on the
+   team (or workflow): every participant gets the same tools bound to
+   one collection (`ernest_team_<name>` / `ernest_workflow_<name>`), so
+   what one member learns, the next run of the crew recalls:
+
+   ```json
+   {
+     "teams": [
+       { "name": "editorial", "leader": "lead", "members": ["researcher", "writer"],
+         "memory": true }
+     ],
+     "embeddings": {
+       "provider": "compatible",
+       "model": "openai/text-embedding-3-small",
+       "baseUrl": "https://openrouter.ai/api/v1",
+       "apiKeyEnv": "OPENROUTER_API_KEY"
+     }
+   }
+   ```
+
+   Requirements: participants must not already set agent-level
+   `semanticMemory` (a crew has one shared store, `ernest doctor`
+   rejects the conflict), and non-mock participants need the
+   `embeddings` block (mock crews embed deterministically without it).
+
 ## 7. Human-in-the-loop approvals
 
 Two kinds of tool call blocking:
@@ -329,10 +568,36 @@ client.approve("assistant", approval_id, approved=True, note="looks fine")
 
 Denied tools never execute — the agent sees the denial and must adapt.
 
-## 8. Guardrails (Go API)
+Every `approval.requested` event carries a **`risk` tier** derived from
+the tool name (`critical`: shell/send/delete · `high`: writes ·
+`medium`: browser/network · `low`): the approvals page sorts by blast
+radius first, age second, so under load you review what can hurt
+before what merely waits.
 
-Guardrails are programmatic fields on `agent.Agent` today (not yet
-`ernest.json` fields):
+## 8. Guardrails
+
+Most guardrails are now `ernest.json` fields per agent:
+
+```json
+{
+  "name": "assistant",
+  "provider": "openai", "model": "gpt-4o-mini",
+  "maxCostCents": 0.5,
+  "redact": ["\\b\\d{3}-\\d{2}-\\d{4}\\b"],
+  "sessionHistory": true
+}
+```
+
+- `maxCostCents` — hard cap on estimated spend per run; the run stops
+  with a budget-exceeded message when reached.
+- `redact` — regex patterns replaced in user input before it enters
+  history or the model (patterns are compile-checked at load).
+- `sessionHistory` — injects a `session_history` tool so the model can
+  read its own conversation log positionally: earlier requirements and
+  tool results stay recoverable instead of lost to the context window.
+
+The full programmatic surface (deny lists, approval policies, token
+budgets, replacement strings) remains on `agent.Agent`:
 
 ```go
 a := agent.New("assistant", provider)
@@ -394,6 +659,28 @@ formatting like `"17 * 23"` still matches `"17*23"`). Judge requires
 `rubric`; `minScore` defaults to 0.7. Tool-argument matches and judge
 scores are reported per scenario, together with tokens and estimated
 cost, so evals double as a cost ledger.
+
+Failed scenarios carry MAST-aligned **tags** (`system-design`,
+`inter-agent-misalignment`, `task-verification`, `tool-failure`,
+`context-gap`) — the failures feed and `--learn` act on classes of
+breakage, not raw strings.
+
+### Elo vs baseline (`--elo`)
+
+Regression gates tell you *that* quality moved; the Elo report tells
+you *which side is better*. Run evals with a baseline plus `--elo`:
+
+```
+ernest eval --baseline eval-baseline.json --elo
+```
+
+Each scenario becomes a head-to-head: an LLM judge reads the task and
+both outputs and picks a winner. Wins/losses update a standard Elo
+rating (start 1000, K=32) against the baseline as a fixed opponent —
+the number reads directly as "are we better than the last accepted
+version?" Judge errors are counted and skipped, never fatal. In
+`--json` mode the full tournament (per-pair winners and reasons)
+lands in the `elo` field.
 
 ### Context assertions (what the model actually saw)
 
@@ -501,6 +788,23 @@ only deterministic assertions (status, `errorContains`, shape `minItems`
 The same run then evaluates the grown suite, and the merged file counts
 as a regression suite for the baseline gate.
 
+### The self-healing loop
+
+Put it together and ernest heals itself across deploys: workflow guards
+reject sub-threshold output at runtime, failed runs land in the failures
+feed, `--learn` converts them into regression scenarios, the `--baseline`
+gate blocks regressions in CI, and `ernest replay` re-checks the same
+suite against production:
+
+```text
+runtime guards ──> failures feed ──> ernest eval --learn ──> regression gate
+      ^                                                           |
+      └──────────── ernest replay (nightly, against live server) ─┘
+```
+
+Each link is deterministic (fingerprinted, deduped) so the loop is safe
+to run unattended in CI.
+
 ### Nightly replay against live production
 
 Evals don't have to wait for a deploy. `ernest replay` runs the same
@@ -537,7 +841,10 @@ records the live run as the new baseline. Each scenario runs
 
 ernest is Python-first too. Write crews, teams and workflows in plain
 Python (DSL), compile them to `ernest.json`, and run them through the
-same Go engine:
+same Go engine. `pip install ernest` is **self-contained**: the first
+`python -m ernest run` downloads the engine binary for your platform
+into `~/.ernest/bin` (override with `ERNEST_BIN`, opt out with
+`ERNEST_NO_DOWNLOAD=1`) — no Go toolchain needed.
 
 ```python
 # crew.py

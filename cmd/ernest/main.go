@@ -63,6 +63,8 @@ func run(args []string) error {
 		return cmdReplay(args[1:])
 	case "mcp-serve":
 		return cmdMCPServe(args[1:])
+	case "mcp":
+		return cmdMCP(args[1:])
 	case "version", "--version", "-v":
 		fmt.Println("ernest " + version)
 		return nil
@@ -70,7 +72,7 @@ func run(args []string) error {
 		usage()
 		return nil
 	default:
-		return fmt.Errorf("unknown command %q (init|new|run|eval|replay|mcp-serve|playground|doctor)", args[0])
+		return fmt.Errorf("unknown command %q (init|new|run|eval|replay|mcp-serve|mcp|playground|doctor)", args[0])
 	}
 }
 
@@ -84,6 +86,8 @@ Usage:
   ernest eval [flags]        run scenario evals against an agent
   ernest replay [flags]      replay the eval suite against a live server (nightly drift)
   ernest mcp-serve [flags]   expose agents as MCP tools over stdio
+  ernest mcp list [flags]    list the curated MCP server catalog
+  ernest mcp add <name>      add a curated MCP server to ernest.json
   ernest playground [flags]  boot the playground server (web UI backend)
   ernest doctor [flags]      diagnose the environment and configuration
   ernest version             print the version
@@ -798,6 +802,7 @@ func teamsToServerSpecs(cfg *config.Config) []server.TeamSpec {
 			Process:       t.Process,
 			MaxIterations: t.MaxIterations,
 			Instructions:  t.Instructions,
+			Memory:        t.Memory,
 		})
 	}
 	return out
@@ -820,13 +825,14 @@ func workflowsToServerSpecs(cfg *config.Config) []server.WorkflowSpec {
 				Prompt:    s.Prompt,
 				DependsOn: s.DependsOn,
 				Retries:   s.Retries,
+				Condition: s.Condition,
 			}
 			if s.Guard != nil {
 				sp.Guard = &server.GuardSpec{Rubric: s.Guard.Rubric, MinScore: s.Guard.MinScore}
 			}
 			steps = append(steps, sp)
 		}
-		out = append(out, server.WorkflowSpec{Name: w.Name, Description: w.Description, Steps: steps, MaxRetries: w.MaxRetries})
+		out = append(out, server.WorkflowSpec{Name: w.Name, Description: w.Description, Steps: steps, MaxRetries: w.MaxRetries, On: w.On, Memory: w.Memory})
 	}
 	return out
 }
@@ -846,6 +852,7 @@ func cmdEval(args []string) error {
 	learn := fs.String("learn", "", "learn scenarios from a failures JSONL file (the server's failures feed); generated scenarios are added to the scenarios dir and evaluated in the same run")
 	learnMax := fs.Int("learn-max", 50, "max scenarios to learn in one run")
 	learnJudge := fs.Bool("learn-judge", false, "generate an LLM judge rubric per learned scenario (costs tokens)")
+	elo := fs.Bool("elo", false, "with --baseline: pairwise-judge current vs baseline outputs and report an Elo rating (costs one judge call per scenario)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -889,6 +896,8 @@ func cmdEval(args []string) error {
 
 	// Regression gate: compare against a saved baseline.
 	var regs []eval.Regression
+	var base []*eval.Result
+	var eloReport *eval.EloReport
 	baselinePath := *baseline
 	if *updateBaseline {
 		if baselinePath == "" {
@@ -900,19 +909,30 @@ func cmdEval(args []string) error {
 		fmt.Printf("baseline written to %s (%d scenarios)\n\n", baselinePath, len(results))
 	}
 	if baselinePath != "" && !*updateBaseline {
-		base, err := eval.LoadBaseline(baselinePath)
+		base, err = eval.LoadBaseline(baselinePath)
 		if err != nil {
 			return fmt.Errorf("baseline: %w", err)
 		}
 		regs = eval.Regress(results, base)
+	}
+	if *elo && len(base) > 0 {
+		pairs := eval.BuildPairs(scs, results, base)
+		if len(pairs) == 0 {
+			return fmt.Errorf("elo: no scenarios overlap the baseline")
+		}
+		eloReport, err = eval.CompareElo(ctx, ag.Provider, pairs, 1000, 32)
+		if err != nil {
+			return fmt.Errorf("elo: %w", err)
+		}
 	}
 
 	if *asJSON {
 		type report struct {
 			*eval.Summary
 			Regressions []eval.Regression `json:"regressions,omitempty"`
+			Elo         *eval.EloReport   `json:"elo,omitempty"`
 		}
-		out := report{Summary: sum, Regressions: regs}
+		out := report{Summary: sum, Regressions: regs, Elo: eloReport}
 		data, err := json.MarshalIndent(out, "", "  ")
 		if err != nil {
 			return err
@@ -943,6 +963,15 @@ func cmdEval(args []string) error {
 			}
 		}
 		fmt.Printf("\n%d/%d passed  %.2fms total  $%.4f\n", sum.Passed, sum.Scenarios, float64(sum.TotalDurationMS), sum.TotalCostCents/100)
+		if eloReport != nil {
+			fmt.Printf("\nelo vs %s: %.0f (start %.0f, K=%.0f)  %dW/%dL/%dT", baselinePath,
+				eloReport.Rating, eloReport.StartRating, eloReport.K,
+				eloReport.Wins, eloReport.Losses, eloReport.Ties)
+			if eloReport.JudgeErrors > 0 {
+				fmt.Printf("  %d judge error(s) skipped", eloReport.JudgeErrors)
+			}
+			fmt.Println()
+		}
 		if len(regs) > 0 {
 			fmt.Printf("\nregression vs %s:\n", baselinePath)
 			for _, r := range regs {
@@ -1475,4 +1504,187 @@ func defaultKeyEnvForDoctor(provider string) string {
 		return "GROQ_API_KEY"
 	}
 	return ""
+}
+
+// ---------------------------------------------------------------------------
+// mcp (curated catalog)
+// ---------------------------------------------------------------------------
+
+// stringList is a repeatable flag value.
+type stringList []string
+
+func (s *stringList) String() string { return strings.Join(*s, ",") }
+
+func (s *stringList) Set(v string) error {
+	*s = append(*s, v)
+	return nil
+}
+
+func cmdMCP(args []string) error {
+	if len(args) == 0 {
+		return fmt.Errorf("mcp: expected a subcommand (list|add)")
+	}
+	switch args[0] {
+	case "list":
+		return cmdMCPList(args[1:])
+	case "add":
+		return cmdMCPAdd(args[1:])
+	default:
+		return fmt.Errorf("unknown mcp subcommand %q (list|add)", args[0])
+	}
+}
+
+// cmdMCPList prints the curated catalog; with --config it also marks
+// which servers are already configured.
+func cmdMCPList(args []string) error {
+	fs := flag.NewFlagSet("mcp list", flag.ExitOnError)
+	cfgPath := fs.String("config", "", "path to ernest.json; marks configured servers")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	configured := map[string]bool{}
+	if *cfgPath != "" {
+		if data, err := os.ReadFile(*cfgPath); err == nil {
+			var doc map[string]any
+			if json.Unmarshal(data, &doc) == nil {
+				if servers, ok := doc["mcpServers"].([]any); ok {
+					for _, s := range servers {
+						if m, ok := s.(map[string]any); ok {
+							configured[fmt.Sprint(m["name"])] = true
+						}
+					}
+				}
+			}
+		}
+	}
+	fmt.Printf("%-20s %-42s %s\n", "NAME", "HOW", "DESCRIPTION")
+	for _, e := range mcp.Catalog() {
+		how := "stdio " + e.Command
+		if e.Transport == "http" {
+			how = "http  " + e.URL
+		}
+		mark := ""
+		if configured[e.Name] {
+			mark = "  [configured]"
+		}
+		fmt.Printf("%-20s %-42s %s%s\n", e.Name, how, e.Description, mark)
+	}
+	fmt.Println("\nAdd one with: ernest mcp add <name> [--attach <agents>] [--arg <value>]")
+	return nil
+}
+
+// cmdMCPAdd merges a curated server into ernest.json without touching
+// anything else in the document (unknown keys survive the round-trip).
+func cmdMCPAdd(args []string) error {
+	fs := flag.NewFlagSet("mcp add", flag.ExitOnError)
+	cfgPath := fs.String("config", config.DefaultFile, "path to ernest.json")
+	var extraArgs stringList
+	fs.Var(&extraArgs, "arg", "extra argument appended to the server command (repeatable)")
+	attach := fs.String("attach", "", "comma-separated agent names to attach the server to")
+	attachAll := fs.Bool("attach-all", false, "attach the server to every agent")
+	urlOverride := fs.String("url", "", "override the catalog url (switches transport to http)")
+	cmdOverride := fs.String("command", "", "override the catalog command (switches transport to stdio)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() != 1 {
+		return fmt.Errorf("usage: ernest mcp add <name> [--config ernest.json] [--attach a,b|--attach-all] [--arg value]")
+	}
+	entry, ok := mcp.LookupCatalog(fs.Arg(0))
+	if !ok {
+		return fmt.Errorf("unknown MCP server %q — run \"ernest mcp list\" for the catalog", fs.Arg(0))
+	}
+	if *urlOverride != "" {
+		entry.Transport = "http"
+		entry.URL = *urlOverride
+		entry.Command = ""
+		entry.Args = nil
+	}
+	if *cmdOverride != "" {
+		entry.Transport = "stdio"
+		entry.Command = *cmdOverride
+	}
+
+	data, err := os.ReadFile(*cfgPath)
+	if err != nil {
+		return fmt.Errorf("config %s: %w (run \"ernest init\" first?)", *cfgPath, err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(data, &doc); err != nil {
+		return fmt.Errorf("config %s: %w", *cfgPath, err)
+	}
+
+	var existing json.RawMessage
+	if raw, ok := doc["mcpServers"]; ok && raw != nil {
+		if existing, err = json.Marshal(raw); err != nil {
+			return err
+		}
+	}
+	merged, err := mcp.MergeServers(existing, entry, extraArgs)
+	if err != nil {
+		return err
+	}
+	var mergedVal any
+	if err := json.Unmarshal(merged, &mergedVal); err != nil {
+		return err
+	}
+	doc["mcpServers"] = mergedVal
+
+	attached := []string{}
+	if *attachAll || *attach != "" {
+		var names []string
+		if *attach != "" {
+			for _, n := range strings.Split(*attach, ",") {
+				if n = strings.TrimSpace(n); n != "" {
+					names = append(names, n)
+				}
+			}
+		}
+		var agentsRaw json.RawMessage
+		if raw, ok := doc["agents"]; ok && raw != nil {
+			if agentsRaw, err = json.Marshal(raw); err != nil {
+				return err
+			}
+		}
+		newAgents, err := mcp.AttachServer(agentsRaw, entry.Name, names)
+		if err != nil {
+			return err
+		}
+		var agentsVal any
+		if err := json.Unmarshal(newAgents, &agentsVal); err != nil {
+			return err
+		}
+		doc["agents"] = agentsVal
+		if len(names) > 0 {
+			attached = names
+		} else {
+			for _, a := range agentsVal.([]any) {
+				if m, ok := a.(map[string]any); ok {
+					attached = append(attached, fmt.Sprint(m["name"]))
+				}
+			}
+		}
+	}
+
+	out, err := json.MarshalIndent(doc, "", "  ")
+	if err != nil {
+		return err
+	}
+	out = append(out, '\n')
+	if err := os.WriteFile(*cfgPath, out, 0o644); err != nil {
+		return err
+	}
+	// The written document must still pass the full validator.
+	if _, err := config.Load(*cfgPath); err != nil {
+		return fmt.Errorf("config written but invalid: %w", err)
+	}
+
+	fmt.Printf("added mcp server %q (%s) to %s\n", entry.Name, entry.Transport, *cfgPath)
+	if len(attached) > 0 {
+		fmt.Printf("attached to agents: %s\n", strings.Join(attached, ", "))
+	}
+	if len(entry.Env) > 0 {
+		fmt.Printf("remember to set: %s\n", strings.Join(entry.Env, ", "))
+	}
+	return nil
 }

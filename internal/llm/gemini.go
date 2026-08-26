@@ -48,9 +48,9 @@ func (p *gemini) ID() string    { return "gemini" }
 func (p *gemini) Model() string { return p.cfg.Model }
 
 type geminiPart struct {
-	Text              string               `json:"text,omitempty"`
-	FunctionCall      *geminiFunctionCall  `json:"functionCall,omitempty"`
-	FunctionResponse  *geminiFunctionResp  `json:"functionResponse,omitempty"`
+	Text             string              `json:"text,omitempty"`
+	FunctionCall     *geminiFunctionCall `json:"functionCall,omitempty"`
+	FunctionResponse *geminiFunctionResp `json:"functionResponse,omitempty"`
 }
 
 type geminiFunctionCall struct {
@@ -75,10 +75,10 @@ type geminiFunctionDecl struct {
 }
 
 type geminiRequest struct {
-	Contents         []geminiContent      `json:"contents"`
-	SystemInstruction *geminiContent      `json:"systemInstruction,omitempty"`
-	Tools            []map[string]any     `json:"tools,omitempty"`
-	GenerationConfig map[string]any       `json:"generationConfig,omitempty"`
+	Contents          []geminiContent  `json:"contents"`
+	SystemInstruction *geminiContent   `json:"systemInstruction,omitempty"`
+	Tools             []map[string]any `json:"tools,omitempty"`
+	GenerationConfig  map[string]any   `json:"generationConfig,omitempty"`
 }
 
 func toGeminiContents(messages []core.Message) []geminiContent {

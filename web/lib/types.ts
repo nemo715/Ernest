@@ -67,6 +67,8 @@ export interface ApprovalRequest {
   note?: string;
   createdAt: string;
   resolvedAt?: string | null;
+  /** Blast-radius tier from the tool name: critical | high | medium | low. */
+  risk?: "critical" | "high" | "medium" | "low" | string;
 }
 
 export interface Usage {

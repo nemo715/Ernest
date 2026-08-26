@@ -138,8 +138,8 @@ func TestKnowledgeIngestAndRetrieve(t *testing.T) {
 		t.Fatal(err)
 	}
 	files := map[string]string{
-		"pricing.md": "Ernest pricing: the enterprise plan costs 999 dollars per month and includes unlimited agents.",
-		"quantum.md": "Qiskit circuits run on the Aer simulator; readout errors are corrected with an assignment matrix.",
+		"pricing.md":  "Ernest pricing: the enterprise plan costs 999 dollars per month and includes unlimited agents.",
+		"quantum.md":  "Qiskit circuits run on the Aer simulator; readout errors are corrected with an assignment matrix.",
 		"ignored.txt": "This plain text file should also be ingested.",
 	}
 	names := []string{"pricing.md", "quantum.md", "ignored.txt"}

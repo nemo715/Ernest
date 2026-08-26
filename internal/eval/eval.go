@@ -71,15 +71,19 @@ type Result struct {
 	DurationMS int64    `json:"durationMs"`
 	// Run observability: surfaced so evals also act as a cost/token
 	// ledger for the agent.
-	TokensIn   int     `json:"tokensIn,omitempty"`
-	TokensOut  int     `json:"tokensOut,omitempty"`
-	CostCents  float64 `json:"costCents,omitempty"`
-	ToolCalls  int     `json:"toolCalls"`
-	Context    *core.RunContext `json:"context,omitempty"` // assembled system prompt + knowledge
+	TokensIn  int              `json:"tokensIn,omitempty"`
+	TokensOut int              `json:"tokensOut,omitempty"`
+	CostCents float64          `json:"costCents,omitempty"`
+	ToolCalls int              `json:"toolCalls"`
+	Context   *core.RunContext `json:"context,omitempty"` // assembled system prompt + knowledge
 	// Judge scoring, when the scenario has a judge configured.
 	JudgeScore   float64 `json:"judgeScore,omitempty"`
 	JudgeVerdict string  `json:"judgeVerdict,omitempty"` // pass | fail
 	JudgeReason  string  `json:"judgeReason,omitempty"`
+	// Tags classifies the failure into MAST-style buckets
+	// (system-design | inter-agent-misalignment | task-verification |
+	// tool-failure | context-gap) when the scenario failed.
+	Tags []string `json:"tags,omitempty"`
 }
 
 // Summary aggregates a run of scenarios: the top-level report emitted
@@ -306,7 +310,67 @@ func Run(ctx context.Context, r Runner, sc Scenario) (*Result, error) {
 	}
 
 	res.Pass = len(res.Failures) == 0
+	res.Tags = TagFailures(res.Failures, res.Status, res.JudgeVerdict)
 	return res, nil
+}
+
+// MAST-aligned failure buckets (Cemri et al. 2025, arXiv:2503.13657):
+// failures are classified so the failures feed and `--learn` can act on
+// *classes* of breakage instead of raw strings.
+const (
+	TagSystemDesign           = "system-design"            // runaway loops, budget exhaustion, infra
+	TagInterAgentMisalignment = "inter-agent-misalignment" // delegation/coordination broke down
+	TagTaskVerification       = "task-verification"        // the answer was wrong or unjudged
+	TagToolFailure            = "tool-failure"             // tools errored or were never called
+	TagContextGap             = "context-gap"              // instructions/knowledge never reached the model
+)
+
+// TagFailures maps failure strings into MAST-style buckets.
+func TagFailures(failures []string, status, judgeVerdict string) []string {
+	if len(failures) == 0 {
+		return nil
+	}
+	seen := map[string]bool{}
+	var tags []string
+	add := func(t string) {
+		if !seen[t] {
+			seen[t] = true
+			tags = append(tags, t)
+		}
+	}
+	for _, f := range failures {
+		switch {
+		case containsAny(f,
+			"run error: max iterations", "runaway", "token budget exceeded",
+			"cost budget exceeded", "panic"):
+			add(TagSystemDesign)
+		case containsAny(f, "unknown member", "delegate", "member listed"):
+			add(TagInterAgentMisalignment)
+		case containsAny(f, "judge"):
+			add(TagTaskVerification)
+		case containsAny(f, "no tool call matching", "no tool result matching",
+			"expected failure containing", "expected no tool calls"):
+			add(TagToolFailure)
+		case containsAny(f, "context does not contain", "contextContains", "knowledge never reached"):
+			add(TagContextGap)
+		}
+	}
+	if judgeVerdict == "fail" {
+		add(TagTaskVerification)
+	}
+	if len(tags) == 0 && status == "failed" {
+		add(TagTaskVerification)
+	}
+	return tags
+}
+
+func containsAny(s string, subs ...string) bool {
+	for _, sub := range subs {
+		if strings.Contains(s, sub) {
+			return true
+		}
+	}
+	return false
 }
 
 // RunAll executes scenarios sequentially against the runner.

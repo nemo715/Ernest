@@ -422,3 +422,32 @@ func TestRegressNewScenario(t *testing.T) {
 		t.Fatalf("regs = %+v", regs)
 	}
 }
+
+func TestTagFailures(t *testing.T) {
+	cases := []struct {
+		failures []string
+		status   string
+		judge    string
+		want     map[string]bool
+	}{
+		{[]string{"run error: max iterations reached"}, "", "", map[string]bool{TagSystemDesign: true}},
+		{[]string{"no tool result matching web_search"}, "", "", map[string]bool{TagToolFailure: true}},
+		{[]string{`context does not contain "You are the research lead"`}, "", "", map[string]bool{TagContextGap: true}},
+		{[]string{"judge score 0.40 < min 0.70: missing units"}, "", "fail", map[string]bool{TagTaskVerification: true}},
+		{[]string{"status = failed, want completed"}, "failed", "", map[string]bool{TagTaskVerification: true}},
+	}
+	for i, tc := range cases {
+		got := TagFailures(tc.failures, tc.status, tc.judge)
+		if len(got) != len(tc.want) {
+			t.Fatalf("case %d: tags = %v, want %v", i, got, tc.want)
+		}
+		for _, g := range got {
+			if !tc.want[g] {
+				t.Fatalf("case %d: unexpected tag %q in %v", i, g, got)
+			}
+		}
+	}
+	if tags := TagFailures(nil, "completed", "pass"); tags != nil {
+		t.Fatalf("passing result must be untagged, got %v", tags)
+	}
+}

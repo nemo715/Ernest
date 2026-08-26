@@ -22,8 +22,11 @@ import (
 	"github.com/nemo715/Ernest/internal/audit"
 	"github.com/nemo715/Ernest/internal/core"
 	"github.com/nemo715/Ernest/internal/eval"
+	"github.com/nemo715/Ernest/internal/knowledge"
+	"github.com/nemo715/Ernest/internal/llm"
 	"github.com/nemo715/Ernest/internal/storage"
 	"github.com/nemo715/Ernest/internal/team"
+	"github.com/nemo715/Ernest/internal/vector"
 	"github.com/nemo715/Ernest/internal/workflow"
 )
 
@@ -61,6 +64,11 @@ type TeamSpec struct {
 	Process       string   `json:"process,omitempty"` // hierarchical (default) | sequential
 	MaxIterations int      `json:"maxIterations,omitempty"`
 	Instructions  string   `json:"instructions,omitempty"`
+	// Memory gives the whole crew one shared semantic memory
+	// (remember/recall tools bound to ernest_team_<name>). Requires a
+	// participant whose provider supports embeddings, and conflicts with
+	// agent-level semantic memory on any participant.
+	Memory bool `json:"memory,omitempty"`
 }
 
 // GuardSpec is a declarative LLM-judged quality gate on a step output.
@@ -77,6 +85,9 @@ type WorkflowStepSpec struct {
 	DependsOn []string   `json:"dependsOn,omitempty"`
 	Retries   int        `json:"retries,omitempty"`
 	Guard     *GuardSpec `json:"guard,omitempty"`
+	// Condition skips the step when the state predicate is false
+	// (see workflow.ParseCondition for the accepted forms).
+	Condition string `json:"condition,omitempty"`
 }
 
 // WorkflowSpec describes one step DAG served at /api/workflows.
@@ -85,6 +96,12 @@ type WorkflowSpec struct {
 	Description string             `json:"description,omitempty"`
 	Steps       []WorkflowStepSpec `json:"steps"`
 	MaxRetries  int                `json:"maxRetries,omitempty"`
+	// On makes the workflow event-driven: it starts automatically when
+	// a run of the named agent/team/workflow completes (output=input).
+	On string `json:"on,omitempty"`
+	// Memory gives every step's agent one shared semantic memory bound
+	// to ernest_workflow_<name>. Same requirements as team memory.
+	Memory bool `json:"memory,omitempty"`
 }
 
 // Server is the HTTP API. Create with New; mount Handler() anywhere.
@@ -107,6 +124,10 @@ type Server struct {
 	// Config-declared orchestrations, built from s.agents in New.
 	teams     map[string]*team.Team
 	workflows map[string]*workflow.Workflow
+
+	// Event triggers: "on" name -> workflow names to start when a run
+	// of that agent/team/workflow completes (event-driven flows).
+	triggers map[string][]string
 
 	// Failures feed: per-run event buffer flushed to the JSONL file on
 	// run.complete (failed status). Only used when FailuresPath is set.
@@ -194,6 +215,15 @@ func New(opts Options) (*Server, error) {
 	}
 	s.teams = map[string]*team.Team{}
 	for _, spec := range opts.Teams {
+		if spec.Memory {
+			participants := []*agent.Agent{s.agents[spec.Leader]}
+			for _, m := range spec.Members {
+				participants = append(participants, s.agents[m])
+			}
+			if err := s.attachSharedMemory("ernest_team_"+spec.Name, participants); err != nil {
+				return nil, fmt.Errorf("team %q: %w", spec.Name, err)
+			}
+		}
 		t, err := s.buildTeam(spec)
 		if err != nil {
 			return nil, err
@@ -201,15 +231,91 @@ func New(opts Options) (*Server, error) {
 		s.teams[spec.Name] = t
 	}
 	s.workflows = map[string]*workflow.Workflow{}
+	s.triggers = map[string][]string{}
 	for _, spec := range opts.Workflows {
+		if spec.Memory {
+			seen := map[string]bool{}
+			var participants []*agent.Agent
+			for _, st := range spec.Steps {
+				if seen[st.Agent] {
+					continue
+				}
+				seen[st.Agent] = true
+				participants = append(participants, s.agents[st.Agent])
+			}
+			if err := s.attachSharedMemory("ernest_workflow_"+spec.Name, participants); err != nil {
+				return nil, fmt.Errorf("workflow %q: %w", spec.Name, err)
+			}
+		}
 		wf, err := s.buildWorkflow(spec)
 		if err != nil {
 			return nil, err
 		}
 		s.workflows[spec.Name] = wf
+		if spec.On != "" {
+			s.triggers[spec.On] = append(s.triggers[spec.On], spec.Name)
+		}
 	}
 	s.routes()
 	return s, nil
+}
+
+// attachSharedMemory wires one shared semantic-memory knowledge base
+// into every participant agent: the shared KB backs their remember/
+// recall tools. The embedder comes from the first participant whose
+// provider implements llm.Embedder (mock/openai/compatible/ollama).
+func (s *Server) attachSharedMemory(scope string, participants []*agent.Agent) error {
+	// Already wired: when every participant already shares one base (the
+	// CLI's config.Build wires crew memory before the server sees the
+	// agents), reuse it instead of failing.
+	var shared *knowledge.KnowledgeBase
+	allShared := true
+	for _, p := range participants {
+		if p == nil {
+			continue
+		}
+		if p.SemanticMemory == nil {
+			allShared = false
+			break
+		}
+		if shared == nil {
+			shared = p.SemanticMemory
+		} else if p.SemanticMemory != shared {
+			allShared = false
+			break
+		}
+	}
+	if allShared && shared != nil {
+		return nil
+	}
+
+	var kb *knowledge.KnowledgeBase
+	for _, p := range participants {
+		if p == nil {
+			continue
+		}
+		if p.SemanticMemory != nil {
+			return fmt.Errorf("shared memory conflicts with agent %q which already has semantic memory", p.Name)
+		}
+		if kb == nil {
+			if emb, ok := p.Provider.(llm.Embedder); ok {
+				base := knowledge.New(vector.NewInMemoryStore(), emb, knowledge.ChunkOptions{ChunkSize: 400})
+				base.SetCollection(scope)
+				kb = base
+			}
+		}
+	}
+	if kb == nil {
+		return fmt.Errorf("shared memory requires a participant whose provider supports embeddings (mock/openai/compatible/ollama)")
+	}
+	for _, p := range participants {
+		if p == nil {
+			continue
+		}
+		p.SemanticMemory = kb
+		p.Tools = append(p.Tools, agent.MemoryTools(kb)...)
+	}
+	return nil
 }
 
 // buildTeam assembles a declarative team from the server's wrapped
@@ -254,6 +360,7 @@ func (s *Server) buildWorkflow(spec WorkflowSpec) (*workflow.Workflow, error) {
 			Prompt:    st.Prompt,
 			DependsOn: st.DependsOn,
 			Retries:   st.Retries,
+			Condition: st.Condition,
 		}
 		if st.Guard != nil {
 			sp.Guard = &workflow.GuardSpec{Rubric: st.Guard.Rubric, MinScore: st.Guard.MinScore}
@@ -265,7 +372,51 @@ func (s *Server) buildWorkflow(spec WorkflowSpec) (*workflow.Workflow, error) {
 		return nil, err
 	}
 	wf.Description = spec.Description
+	wf.On = spec.On
 	return wf, nil
+}
+
+// onEvent taps every event a run streams out of the server. It drives
+// the event-driven "on" triggers: when a run completes, workflows
+// subscribed to the run's agent name start with the output as input.
+func (s *Server) onEvent(ev core.RunEvent) {
+	if ev.Type != core.EventRunComplete || ev.Result == nil {
+		return
+	}
+	source := ev.Agent
+	if source == "" {
+		return
+	}
+	names := s.triggers[source]
+	if len(names) == 0 {
+		return
+	}
+	input := ""
+	if ev.Result != nil {
+		input = ev.Result.Output
+	}
+	for _, name := range names {
+		if name == source {
+			continue // never self-trigger
+		}
+		wf := s.workflows[name]
+		if wf == nil {
+			continue
+		}
+		go func(wf *workflow.Workflow, in string) {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+			defer cancel()
+			ch, err := wf.Stream(ctx, in)
+			if err != nil {
+				return
+			}
+			for ev := range ch {
+				// Record the triggered run like any other (traces,
+				// metrics, failures feed); no client is attached.
+				s.capture(ev)
+			}
+		}(wf, input)
+	}
 }
 
 // Agent returns the named agent (nil when absent).
@@ -526,6 +677,8 @@ type workflowInfo struct {
 	Name        string   `json:"name"`
 	Description string   `json:"description,omitempty"`
 	Steps       []string `json:"steps"`
+	// On is the event trigger (empty = manual only).
+	On string `json:"on,omitempty"`
 }
 
 type runRequest struct {
@@ -579,7 +732,7 @@ func (s *Server) handleWorkflows(w http.ResponseWriter, r *http.Request) {
 		for _, st := range wf.Steps {
 			steps = append(steps, st.Name)
 		}
-		out = append(out, workflowInfo{Name: wf.Name, Description: wf.Description, Steps: steps})
+		out = append(out, workflowInfo{Name: wf.Name, Description: wf.Description, Steps: steps, On: wf.On})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	writeJSON(w, http.StatusOK, out)
@@ -635,6 +788,7 @@ func (s *Server) streamEvents(w http.ResponseWriter, r *http.Request, ch <-chan 
 				return
 			}
 			s.capture(ev)
+			s.onEvent(ev)
 			if _, err := fmt.Fprintf(w, "data: %s\n\n", ev.Encode()); err != nil {
 				return
 			}
@@ -1104,6 +1258,7 @@ func (s *Server) wrapAgent(a *agent.Agent) *agent.Agent {
 		Memory:               a.Memory,
 		Store:                a.Store,
 		Knowledge:            a.Knowledge,
+		SemanticMemory:       a.SemanticMemory,
 		MaxIterations:        a.MaxIterations,
 		Temperature:          a.Temperature,
 		MaxTokens:            a.MaxTokens,

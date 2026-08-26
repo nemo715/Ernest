@@ -72,6 +72,26 @@ LIVE_CONFIG: Dict[str, Any] = {
             "apiKeyEnv": "OPENROUTER_API_KEY",
             "instructions": "You condense findings into one short sentence, keeping any numbers.",
         },
+        {
+            "name": "memlead",
+            "provider": "compatible",
+            "model": LIVE_MODEL,
+            "baseUrl": "https://openrouter.ai/api/v1",
+            "apiKeyEnv": "OPENROUTER_API_KEY",
+            "instructions": (
+                "You are a careful note-keeper. When told to remember a fact, "
+                "call the remember tool yourself with the exact wording. "
+                "When asked to recall, call the recall tool and state the result plainly."
+            ),
+        },
+        {
+            "name": "memworker",
+            "provider": "compatible",
+            "model": LIVE_MODEL,
+            "baseUrl": "https://openrouter.ai/api/v1",
+            "apiKeyEnv": "OPENROUTER_API_KEY",
+            "instructions": "You assist the leader of the memory crew.",
+        },
     ],
     "teams": [
         {
@@ -79,7 +99,14 @@ LIVE_CONFIG: Dict[str, Any] = {
             "leader": "lead",
             "members": ["researcher", "writer"],
             "process": "sequential",
-        }
+        },
+        {
+            "name": "memory-crew",
+            "leader": "memlead",
+            "members": ["memworker"],
+            "process": "sequential",
+            "memory": True,
+        },
     ],
     "workflows": [
         {
@@ -90,6 +117,12 @@ LIVE_CONFIG: Dict[str, Any] = {
             ],
         }
     ],
+    "embeddings": {
+        "provider": "compatible",
+        "baseUrl": "https://openrouter.ai/api/v1",
+        "model": "openai/text-embedding-3-small",
+        "apiKeyEnv": "OPENROUTER_API_KEY",
+    },
 }
 
 
@@ -160,6 +193,23 @@ def test_live_workflow_pipeline(live_server: str) -> None:
     result = Client(live_server).run_workflow("pipeline", "what is 6*7?")
     assert result.status == "completed", result.error
     assert "42" in result.output
+
+
+def test_live_shared_crew_memory(live_server: str) -> None:
+    """Crew-level memory persists across runs: remember in one team run,
+    recall in a later run, on the real model + real embeddings."""
+    client = Client(live_server)
+    first = client.run_team(
+        "memory-crew",
+        "Use the remember tool to store this fact: the passphrase is quantum banana 42.",
+    )
+    assert first.status == "completed", first.error
+    second = client.run_team(
+        "memory-crew",
+        "Use the recall tool to retrieve the remembered passphrase, then state it plainly.",
+    )
+    assert second.status == "completed", second.error
+    assert "quantum banana" in second.output.lower()
 
 
 def test_live_dsl_crew(tmp_path) -> None:

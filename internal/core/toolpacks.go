@@ -320,6 +320,42 @@ type ShellExecArgs struct {
 	TimeoutSeconds int    `json:"timeoutSeconds,omitempty" jsonschema:"Command timeout in seconds (default 30, max 300)"`
 }
 
+// shellBaseAllow is the always-passing environment: variables shells
+// need to function, none of which carry credentials.
+var shellBaseAllow = map[string]bool{
+	"SYSTEMROOT": true, "COMSPEC": true, "PATHEXT": true,
+	"TEMP": true, "TMP": true, "WINDIR": true,
+	"PATH": true, "HOME": true, "USER": true, "USERNAME": true,
+	"LANG": true, "LC_ALL": true, "TERM": true,
+}
+
+// ShellEnv builds the environment handed to sandboxed shells: the
+// base allowlist plus any variable named in ERNEST_SHELL_ENV_ALLOW
+// (comma-separated). Everything else — API keys, cloud tokens — is
+// unreachable from agent-generated commands.
+func ShellEnv() []string {
+	extra := map[string]bool{}
+	if v := os.Getenv("ERNEST_SHELL_ENV_ALLOW"); v != "" {
+		for _, k := range strings.Split(v, ",") {
+			if k = strings.ToUpper(strings.TrimSpace(k)); k != "" {
+				extra[k] = true
+			}
+		}
+	}
+	env := make([]string, 0, len(shellBaseAllow)+len(extra))
+	for _, kv := range os.Environ() {
+		eq := strings.Index(kv, "=")
+		if eq <= 0 {
+			continue
+		}
+		key := strings.ToUpper(kv[:eq])
+		if shellBaseAllow[key] || extra[key] {
+			env = append(env, kv)
+		}
+	}
+	return env
+}
+
 // ShellExec runs a shell command inside the agent's tool sandbox.
 // Disabled by default (toolPolicy.enableShell) and ALWAYS requires human
 // approval — the run loop enforces the policy and this tool refuses to
@@ -360,6 +396,11 @@ var ShellExec = MustTool[ShellExecArgs](ToolShellExec, "Run a shell command insi
 		cmd = exec.CommandContext(cctx, "sh", "-c", args.Command)
 	}
 	cmd.Dir = sandbox
+	// Credential isolation: the child never inherits the parent env.
+	// Without this, one prompt-injected command could exfiltrate every
+	// API key the ernest process holds. Only neutral variables pass,
+	// plus names listed in ERNEST_SHELL_ENV_ALLOW (comma-separated).
+	cmd.Env = ShellEnv()
 	out, runErr := cmd.CombinedOutput()
 	if cctx.Err() == context.DeadlineExceeded {
 		return nil, NewError(KindTool, fmt.Sprintf("%s: timed out after %ds", ToolShellExec, timeout))

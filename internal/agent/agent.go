@@ -38,23 +38,27 @@ type Agent struct {
 	// SemanticMemory backs the remember/recall tools with a per-agent
 	// vector collection (in-memory by default, Qdrant when configured).
 	SemanticMemory *knowledge.KnowledgeBase
-	MaxIterations int
-	Temperature  *float64
-	MaxTokens    int
-	Stop         []string
-	Hooks        Hooks
+	MaxIterations  int
+	Temperature    *float64
+	MaxTokens      int
+	Stop           []string
+	Hooks          Hooks
 
 	// Guardrails (M3): budget, policy and redaction limits.
-	MaxTotalTokens     int        // hard cap on summed input+output tokens per run (0 = off)
-	MaxCostCents       float64    // hard cap on estimated spend per run (0 = off)
-	Cost               *CostConfig // token prices for the cost estimate
-	DenyTools          []string   // tool names the agent may never call
-	RequireApprovalTools []string // tool names that always pause for HITL
-	RedactPatterns     []string   // regexes; matches are replaced in user input
-	RedactReplacement  string     // default "[REDACTED]"
+	MaxTotalTokens       int         // hard cap on summed input+output tokens per run (0 = off)
+	MaxCostCents         float64     // hard cap on estimated spend per run (0 = off)
+	Cost                 *CostConfig // token prices for the cost estimate
+	DenyTools            []string    // tool names the agent may never call
+	RequireApprovalTools []string    // tool names that always pause for HITL
+	RedactPatterns       []string    // regexes; matches are replaced in user input
+	RedactReplacement    string      // default "[REDACTED]"
 	// ToolSandbox is the agent's configured sandbox base directory for
 	// the file/shell tool packs (empty means those tools refuse to run).
 	ToolSandbox string
+	// SessionHistory adds a session_history tool that lets the model
+	// read its own conversation log positionally — context lives
+	// outside the window and can be re-read instead of hoarded.
+	SessionHistory bool
 
 	// approvalMu guards approvalSessions (approval id -> session id).
 	approvalMu       sync.Mutex
@@ -84,11 +88,11 @@ func (a *Agent) approvalSession(approvalID string) (string, bool) {
 
 // Hooks are lifecycle callbacks fired during a run.
 type Hooks struct {
-	OnStart       func(ctx context.Context, input string)
-	OnMessage     func(ctx context.Context, msg core.Message)
-	OnToolCall    func(ctx context.Context, call core.ToolCall)
-	OnToolResult  func(ctx context.Context, res core.ToolResult)
-	OnFinish      func(ctx context.Context, result *core.RunResult)
+	OnStart      func(ctx context.Context, input string)
+	OnMessage    func(ctx context.Context, msg core.Message)
+	OnToolCall   func(ctx context.Context, call core.ToolCall)
+	OnToolResult func(ctx context.Context, res core.ToolResult)
+	OnFinish     func(ctx context.Context, result *core.RunResult)
 }
 
 // New builds an agent with defaults.
@@ -101,14 +105,14 @@ func New(name string, provider llm.Provider) *Agent {
 
 // RunOptions customise a single run.
 type RunOptions struct {
-	SessionID string
-	UserID    string
-	Temperature *float64
-	MaxTokens   int
-	Stop        []string
-	ResponseSchema   *core.Schema
+	SessionID          string
+	UserID             string
+	Temperature        *float64
+	MaxTokens          int
+	Stop               []string
+	ResponseSchema     *core.Schema
 	ResponseSchemaName string
-	MaxIterations int
+	MaxIterations      int
 	// SkipMemory disables session persistence (ephemeral run).
 	SkipMemory bool
 	// MaxTotalTokens caps the summed input+output tokens for this run
@@ -188,6 +192,76 @@ func (a *Agent) Resume(ctx context.Context, decision core.ApprovalDecision) (*co
 	}
 	r.approvals[decision.ApprovalID] = decision.Approved
 	return r.resume(ctx, decision)
+}
+
+// WakeSession recovers an interrupted run after a process crash: the
+// durable session replaces the in-memory registry as the source of
+// truth. Outcomes:
+//   - session awaiting HITL → status awaiting_approval with the pending
+//     approvals attached (answer via ResolvePending);
+//   - crash between a model turn and tool execution → the blocked calls
+//     execute and the loop continues;
+//   - orphaned unanswered tool-call turns (no pending records) → the
+//     loop re-drives; stale pairs are sanitized from requests, so the
+//     model is simply re-asked.
+func (a *Agent) WakeSession(ctx context.Context, sessionID string) (*core.RunResult, error) {
+	r, err := newRunner(a, RunOptions{SessionID: sessionID})
+	if err != nil {
+		return nil, err
+	}
+	if r.mem == nil {
+		return nil, core.NewError(core.KindAgent, "wake requires a session store (agent.Memory/Store)")
+	}
+	sess, err := r.mem.Session(ctx)
+	if err != nil {
+		return nil, err
+	}
+	r.session = sess
+	if id := sess.Metadata["lastRunID"]; id != "" {
+		r.runID = id
+	}
+	if len(sess.PendingApprovals) > 0 {
+		return r.buildResult(core.RunStatusAwaitingApproval, "", nil), nil
+	}
+	if len(sess.PendingCalls) > 0 {
+		if _, _, execErr := r.executeTurn(ctx, sess.PendingCalls); execErr != nil {
+			return r.fail(ctx, execErr.Error())
+		}
+		sess.PendingCalls = nil
+		if err := r.save(ctx); err != nil {
+			return r.fail(ctx, err.Error())
+		}
+	}
+	return r.run(ctx, "", true)
+}
+
+// ResolvePending answers a HITL approval on a stored session after a
+// restart — Resume's approval-id lookup lives in memory and dies with
+// the process; this resolves by session id instead.
+func (a *Agent) ResolvePending(ctx context.Context, sessionID string, decision core.ApprovalDecision) (*core.RunResult, error) {
+	r, err := newRunner(a, RunOptions{SessionID: sessionID})
+	if err != nil {
+		return nil, err
+	}
+	if r.mem == nil {
+		return nil, core.NewError(core.KindAgent, "resolve requires a session store (agent.Memory/Store)")
+	}
+	sess, err := r.mem.Session(ctx)
+	if err != nil {
+		return nil, err
+	}
+	found := false
+	for _, ap := range sess.PendingApprovals {
+		if ap.ID == decision.ApprovalID {
+			found = true
+		}
+	}
+	if !found {
+		return nil, core.NewError(core.KindAgent, "no pending approval "+decision.ApprovalID+" in session "+sessionID)
+	}
+	r.approvals[decision.ApprovalID] = decision.Approved
+	r.session = sess
+	return r.resumeBound(ctx, decision)
 }
 
 // StreamResume continues an interrupted (HITL) run and streams the

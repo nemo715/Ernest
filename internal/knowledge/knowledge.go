@@ -39,10 +39,10 @@ type ChunkOptions struct {
 // agent knowledge: content is chunked, embedded, stored, and retrieved
 // at query time.
 type KnowledgeBase struct {
-	Store      vector.VectorStore
-	Embedder   llm.Embedder
-	Collection string
-	ChunkSize  int
+	Store        vector.VectorStore
+	Embedder     llm.Embedder
+	Collection   string
+	ChunkSize    int
 	ChunkOverlap int
 	// TopK is the default number of chunks retrieved per query when the
 	// caller passes k <= 0 (default 4).

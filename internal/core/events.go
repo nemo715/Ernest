@@ -34,8 +34,8 @@ type TraceSpan struct {
 	ID         string          `json:"id"`
 	RunID      string          `json:"runId"`
 	Parent     string          `json:"parent,omitempty"`
-	Name       string          `json:"name"` // e.g. llm, tool:send_email, approval, step:research
-	Kind       string          `json:"kind"` // llm | tool | approval | step
+	Name       string          `json:"name"`   // e.g. llm, tool:send_email, approval, step:research
+	Kind       string          `json:"kind"`   // llm | tool | approval | step
 	Status     string          `json:"status"` // ok | error | blocked | cancelled
 	StartedAt  time.Time       `json:"startedAt"`
 	DurationMS int64           `json:"durationMs"`
@@ -57,20 +57,20 @@ type RunMetrics struct {
 // RunEvent is a single event emitted during a run. It serialises to the
 // stable wire format consumed by the CLI, the web UI and the Python SDK.
 type RunEvent struct {
-	Type    EventType       `json:"type"`
-	RunID   string          `json:"runId"`
-	Agent   string          `json:"agent,omitempty"`
-	Delta   string          `json:"delta,omitempty"`   // message.delta
-	Message *Message        `json:"message,omitempty"` // message.complete
-	ToolCall *ToolCall      `json:"toolCall,omitempty"`
-	ToolResult *ToolResult  `json:"toolResult,omitempty"`
-	Approval *ApprovalRequest `json:"approval,omitempty"`
-	Step     string         `json:"step,omitempty"` // workflow step name
-	Span     *TraceSpan     `json:"span,omitempty"`
-	Metrics  *RunMetrics    `json:"metrics,omitempty"`
-	Result   *RunResult     `json:"result,omitempty"`
-	Error    string         `json:"error,omitempty"`
-	Data     json.RawMessage `json:"data,omitempty"`
+	Type       EventType        `json:"type"`
+	RunID      string           `json:"runId"`
+	Agent      string           `json:"agent,omitempty"`
+	Delta      string           `json:"delta,omitempty"`   // message.delta
+	Message    *Message         `json:"message,omitempty"` // message.complete
+	ToolCall   *ToolCall        `json:"toolCall,omitempty"`
+	ToolResult *ToolResult      `json:"toolResult,omitempty"`
+	Approval   *ApprovalRequest `json:"approval,omitempty"`
+	Step       string           `json:"step,omitempty"` // workflow step name
+	Span       *TraceSpan       `json:"span,omitempty"`
+	Metrics    *RunMetrics      `json:"metrics,omitempty"`
+	Result     *RunResult       `json:"result,omitempty"`
+	Error      string           `json:"error,omitempty"`
+	Data       json.RawMessage  `json:"data,omitempty"`
 }
 
 // Encode serialises the event to JSON (for SSE frames and SDK transport).

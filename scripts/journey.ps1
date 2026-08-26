@@ -8,6 +8,8 @@
 #   Step 1c Python authoring: `python -m ernest run crew.py` (DSL -> Go engine)
 #   Step 1d tool packs: scripted mock loop runs file_read + web_search inside
 #           a sandbox (guardrails: sandbox only, shell off by default)
+#   Step 1e MCP catalog: ernest mcp list + ernest mcp add (merge, idempotent,
+#           attach) on a fresh config
 #   Step 2  `ernest eval` with mock scenarios -> pass/fail report shown
 #   Step 3  `ernest new knowledge` -> ingest docs -> chat with real provider
 #           -> run trace context shows retrieved chunks
@@ -216,6 +218,23 @@ New-Item -ItemType Directory -Force -Path $dOrch | Out-Null
         { "name": "research", "agent": "researcher", "prompt": "Research {{input}}" },
         { "name": "write", "agent": "writer", "prompt": "Write from {{research}}", "dependsOn": ["research"] }
       ]
+    },
+    {
+      "name": "branched",
+      "description": "Conditional routing: the write step is skipped at runtime",
+      "steps": [
+        { "name": "research", "agent": "researcher", "prompt": "Research {{input}}" },
+        { "name": "write", "agent": "writer", "prompt": "Write from {{research}}",
+          "dependsOn": ["research"], "condition": "{{research}} contains \"goodbye\"" }
+      ]
+    },
+    {
+      "name": "digest",
+      "description": "Event-driven: starts automatically after every editorial run",
+      "on": "editorial",
+      "steps": [
+        { "name": "summarize", "agent": "writer", "prompt": "Summarize {{input}}" }
+      ]
     }
   ]
 }
@@ -239,6 +258,14 @@ Check ($wfText -match '"status":\s*"completed"') "workflow run completed"
 Check ($wfText -match 'research') "workflow state carries the research step output"
 Check ($wfText -match 'write') "workflow state carries the write step output"
 Check ($wfText -match 'Go concurrency') "workflow state carries the input"
+
+$branchRun = Invoke-Native $dOrch "ernest run --workflow branched --input `"quantum`" --json (conditional routing)" {
+    & $ErnestExe run --config ernest.json --workflow branched --input "quantum" --json
+}
+$branchText = $branchRun -join "`n"
+Check ($branchText -match '"status":\s*"completed"') "conditional workflow completed"
+Check ($branchText -match '"skipped"') "condition=false skipped the write step (metadata lists it)"
+Check ($branchText -match '\\"write\\":\s*\\"\\"') "skipped step published an empty output"
 
 # ---------------------------------------------------------------------------
 # Step 1c — Python authoring (python -m ernest run crew.py)
@@ -402,6 +429,37 @@ func main() {
 }
 
 # ---------------------------------------------------------------------------
+# Step 1e — MCP catalog (ernest mcp list + add)
+# ---------------------------------------------------------------------------
+Step "Step 1e: MCP catalog (ernest mcp list + ernest mcp add)"
+
+$mcpList = Invoke-Native $repo "ernest mcp list" { & $ErnestExe mcp list }
+$mcpListText = $mcpList -join "`n"
+Check ($mcpListText -match "filesystem") "catalog lists filesystem"
+Check ($mcpListText -match "context7") "catalog lists context7 (http)"
+Check ($mcpListText -match "github") "catalog lists github"
+
+$dMcp = Join-Path $Scratch "mcp"
+New-Item -ItemType Directory -Force -Path $dMcp | Out-Null
+Copy-Item (Join-Path $d1 "ernest.json") (Join-Path $dMcp "ernest.json")
+$mcpAdd = Invoke-Native $dMcp "ernest mcp add filesystem --attach assistant --arg C:\data" {
+    & $ErnestExe mcp add --config ernest.json --attach assistant --arg "C:\data" filesystem
+}
+Check ($mcpAdd -join "`n" -match 'added mcp server') "mcp add reported the added server"
+$mcpAdd2 = Invoke-Native $dMcp "ernest mcp add filesystem (idempotent re-add)" {
+    & $ErnestExe mcp add --config ernest.json filesystem
+}
+$mcpCfg = Get-Content (Join-Path $dMcp "ernest.json") -Raw
+Check ($mcpCfg -match '"mcpServers"') "mcp add wrote the mcpServers array"
+Check ($mcpCfg -match '@modelcontextprotocol/server-filesystem') "mcp add recorded the filesystem server"
+$fsRefs = ([regex]::Matches($mcpCfg, '"filesystem"')).Count
+Check ($fsRefs -eq 2) "idempotent re-add kept one server + one agent reference (count=$fsRefs)"
+
+$mcpList2 = Invoke-Native $dMcp "ernest mcp list --config ernest.json" { & $ErnestExe mcp list --config ernest.json }
+$mcpList2Text = $mcpList2 -join "`n"
+Check ($mcpList2Text -match '\[configured\]') "mcp list marks the configured server"
+
+# ---------------------------------------------------------------------------
 # Step 2 — eval with mock scenarios
 # ---------------------------------------------------------------------------
 Step "Step 2: ernest eval with mock scenarios (pass/fail report)"
@@ -546,8 +604,9 @@ if ($runId) {
     Check ($fbr -match "journey live check") "feedback comment persisted"
 }
 
-# Static UI pages (SPA + dynamic-route fallback).
-foreach ($page in @("/", "/runs", "/agents", "/sessions", "/playground")) {
+# Static UI pages (SPA + dynamic-route fallback). The playground chat page
+# was removed from the console; docs are the reference surface.
+foreach ($page in @("/", "/runs", "/agents", "/sessions", "/docs", "/approvals", "/failures", "/audit")) {
     $body = Get-HTTP "http://127.0.0.1:9091$page"
     Check ($body -ne "" -and $body -match "<!DOCTYPE html>|<!doctype html>|<html") "UI page $page renders HTML"
 }
@@ -583,6 +642,17 @@ Check ($teamSSEText -match '"type":\s*"run.start"') "team run SSE starts with ru
 Check ($teamSSEText -match '"type":\s*"run.complete"') "team run SSE ends with run.complete"
 Check ($teamSSEText -match '"editorial"') "team run SSE carries the team name"
 Check ($teamSSEText -match "Hello from the mock provider") "team run SSE delivered member output"
+
+# Event-driven workflow: "digest" declares on: editorial, so completing
+# the team run above must have started it automatically on the server.
+$digestDeadline = (Get-Date).AddSeconds(20)
+$digestSeen = $false
+while ((Get-Date) -lt $digestDeadline) {
+    $runsNow = Get-HTTP "http://127.0.0.1:9092/api/runs"
+    if ($runsNow -match '"agent":\s*"digest"') { $digestSeen = $true; break }
+    Start-Sleep -Milliseconds 500
+}
+Check $digestSeen "event-driven workflow (on: editorial) started automatically after the team run"
 
 $wfBody = Join-Path $Scratch "wf-run-body.json"
 [System.IO.File]::WriteAllText($wfBody, '{"input":"server pipelines"}', (New-Object System.Text.UTF8Encoding($false)))

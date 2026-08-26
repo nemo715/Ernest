@@ -9,13 +9,13 @@ import (
 
 // Schema is a JSON Schema fragment describing a tool's parameters.
 type Schema struct {
-	Type        string             `json:"type,omitempty"`
-	Description string             `json:"description,omitempty"`
-	Properties  map[string]*Schema `json:"properties,omitempty"`
-	Required    []string           `json:"required,omitempty"`
-	Items       *Schema            `json:"items,omitempty"`
-	Enum        []string           `json:"enum,omitempty"`
-	AdditionalProperties *bool     `json:"additionalProperties,omitempty"`
+	Type                 string             `json:"type,omitempty"`
+	Description          string             `json:"description,omitempty"`
+	Properties           map[string]*Schema `json:"properties,omitempty"`
+	Required             []string           `json:"required,omitempty"`
+	Items                *Schema            `json:"items,omitempty"`
+	Enum                 []string           `json:"enum,omitempty"`
+	AdditionalProperties *bool              `json:"additionalProperties,omitempty"`
 }
 
 // SchemaFromStruct generates a JSON Schema (draft-07 subset) from a Go

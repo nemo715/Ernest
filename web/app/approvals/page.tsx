@@ -25,6 +25,28 @@ interface PendingItem {
   agentName: string;
 }
 
+// Risk ranks the blast radius so the queue triages by danger first and
+// age second — under load, oversight fails by coverage collapse, not
+// bad judgment.
+const RISK_ORDER: Record<string, number> = { critical: 0, high: 1, medium: 2, low: 3 };
+
+function riskRank(a: ApprovalRequest): number {
+  return RISK_ORDER[a.risk ?? ""] ?? 3;
+}
+
+function riskTone(risk?: string): "danger" | "warn" | "accent" | "muted" {
+  switch (risk) {
+    case "critical":
+      return "danger";
+    case "high":
+      return "warn";
+    case "medium":
+      return "accent";
+    default:
+      return "muted";
+  }
+}
+
 export default function ApprovalsPage() {
   const [items, setItems] = useState<PendingItem[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -48,6 +70,11 @@ export default function ApprovalsPage() {
           /* a session disappearing mid-scan is fine */
         }
       }
+      collected.sort(
+        (x, y) =>
+          riskRank(x.approval) - riskRank(y.approval) ||
+          new Date(x.approval.createdAt).getTime() - new Date(y.approval.createdAt).getTime(),
+      );
       if (alive) setItems(collected);
     })().catch((e: unknown) => {
       if (alive) setError(e instanceof Error ? e.message : String(e));
@@ -105,6 +132,7 @@ export default function ApprovalsPage() {
                 title={
                   <span className="row wrap">
                     <span className="mono small" style={{ color: "var(--warn)" }}>{a.action}</span>
+                    <Badge tone={riskTone(a.risk)}>{a.risk ?? "unranked"}</Badge>
                     <Badge tone="accent">{item.agentName}</Badge>
                     <Link href={`/sessions/${item.sessionId}`} className="link-cell mono small">
                       session {shortID(item.sessionId, 10)}

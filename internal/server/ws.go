@@ -124,6 +124,7 @@ func (w *wsConn) startChat(ctx context.Context, msg wsMessage) {
 		}
 		for ev := range ch {
 			w.s.capture(ev)
+			w.s.onEvent(ev)
 			w.write(ev.Encode())
 		}
 	}()
@@ -160,6 +161,7 @@ func (w *wsConn) startApprove(ctx context.Context, msg wsMessage) {
 		}
 		for ev := range ch {
 			w.s.capture(ev)
+			w.s.onEvent(ev)
 			w.write(ev.Encode())
 		}
 	}()

@@ -291,3 +291,43 @@ func TestToolPacksRegistered(t *testing.T) {
 		}
 	}
 }
+
+func TestShellExecEnvIsolation(t *testing.T) {
+	t.Setenv("ERNEST_SECRET_CANARY", "leak-me-123")
+	tc, _ := packCtx(t)
+	tc.Approval = map[string]bool{"ap": true}
+	command := "echo $ERNEST_SECRET_CANARY"
+	if runtime.GOOS == "windows" {
+		command = "echo %ERNEST_SECRET_CANARY%"
+	}
+	args := fmt.Sprintf(`{"command":%q}`, command)
+	m, err := packRun(t, ShellExec, tc, args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, _ := m["output"].(string)
+	if strings.Contains(out, "leak-me-123") {
+		t.Fatalf("parent secret leaked into sandboxed shell: %q", out)
+	}
+}
+
+func TestShellEnvAllowExtra(t *testing.T) {
+	t.Setenv("ERNEST_SHELL_ENV_ALLOW", "ERNEST_PROXY_TEST")
+	t.Setenv("ERNEST_PROXY_TEST", "on")
+	env := ShellEnv()
+	found := false
+	for _, kv := range env {
+		if strings.HasPrefix(kv, "ERNEST_PROXY_TEST=on") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("explicitly allowed var missing: %v", env)
+	}
+	// The opt-out var itself is not passed.
+	for _, kv := range env {
+		if strings.HasPrefix(kv, "ERNEST_SHELL_ENV_ALLOW=") {
+			t.Fatalf("allowlist var itself leaked: %v", env)
+		}
+	}
+}

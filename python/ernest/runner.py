@@ -10,27 +10,115 @@ Binary discovery order:
 1. the ``ERNEST_BIN`` environment variable
 2. ``ernest`` on ``PATH``
 3. ``ernest.exe`` / ``ernest`` next to this package's repository root
-   (developer convenience; see :func:`find_ernest_bin`)
+   (developer convenience)
+4. a cached binary in ``~/.ernest/bin`` (or ``ERNEST_BIN_DIR``)
+5. **auto-download** from the project's GitHub releases into the cache
+   dir — so ``pip install ernest`` alone is enough to run crews
+   (the Playwright pattern). Set ``ERNEST_NO_DOWNLOAD=1`` to opt out.
+
+See :func:`ensure_ernest_bin` for the full policy.
 """
 
 from __future__ import annotations
 
 import json
 import os
+import platform
 import shutil
 import subprocess
 import sys
+import urllib.request
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Callable, Dict, List, Optional, Sequence
 
 from .types import RunResult
 
+# GitHub release URL pattern for the engine binary (tag, os, arch).
+RELEASE_TEMPLATE = "https://github.com/nemo715/Ernest/releases/download/{tag}/ernest-{os}-{arch}{ext}"
 
-def find_ernest_bin() -> str:
-    """Locate the ``ernest`` binary or raise ``FileNotFoundError``.
 
-    Honoring the ERNEST_BIN env var first, then PATH, then the repo
-    root (``ernest.exe``/``ernest``) when the SDK runs from a checkout.
+def _platform_target() -> tuple:
+    """Map the running platform to a release asset (os, arch)."""
+    system = platform.system().lower()
+    machine = platform.machine().lower()
+    if system == "windows":
+        os_name = "windows"
+    elif system == "darwin":
+        os_name = "darwin"
+    elif system == "linux":
+        os_name = "linux"
+    else:
+        raise FileNotFoundError(f"ernest: unsupported platform {system!r} — build from source: go build -o ernest ./cmd/ernest")
+    arch = {"amd64": "amd64", "x86_64": "amd64", "arm64": "arm64", "aarch64": "arm64"}.get(machine)
+    if arch is None:
+        raise FileNotFoundError(f"ernest: unsupported architecture {machine!r} — build from source: go build -o ernest ./cmd/ernest")
+    return os_name, arch
+
+
+def _cache_dir() -> Path:
+    """Cache directory for downloaded engine binaries."""
+    env = os.environ.get("ERNEST_BIN_DIR")
+    if env:
+        return Path(env)
+    if sys.platform == "win32":
+        base = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+        return Path(base) / "ernest" / "bin"
+    return Path.home() / ".ernest" / "bin"
+
+
+def _cached_binary(cache: Path) -> Path:
+    """Path of the cached engine binary for this platform."""
+    os_name, arch = _platform_target()
+    name = f"ernest-{os_name}-{arch}" + (".exe" if os_name == "windows" else "")
+    return cache / name
+
+
+def _download_binary(dest: Path, tag: Optional[str] = None) -> None:
+    """Download the engine binary from GitHub releases into ``dest``.
+
+    Honoring the ``ERNEST_RELEASE_TAG`` override (default: the SDK's own
+    version, ``v0.2.0`` → tag ``v0.2.0``). Raises ``FileNotFoundError``
+    with build instructions when the asset does not exist (e.g. release
+    not yet published for this platform).
+    """
+    if tag is None:
+        from . import __version__  # lazy: avoids import cycle at package init
+        tag = os.environ.get("ERNEST_RELEASE_TAG") or f"v{__version__}"
+    os_name, arch = _platform_target()
+    ext = ".exe" if os_name == "windows" else ""
+    url = RELEASE_TEMPLATE.format(tag=tag, os=os_name, arch=arch, ext=ext)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        with urllib.request.urlopen(url, timeout=60) as resp, open(dest, "wb") as fh:
+            shutil.copyfileobj(resp, fh)
+    except Exception as exc:  # 404, DNS, proxy, ...
+        dest.unlink(missing_ok=True)
+        raise FileNotFoundError(
+            f"ernest: could not download the engine binary from {url} ({exc}). "
+            "Build it from the repo (go build -o ernest ./cmd/ernest) and put it on PATH, "
+            "set ERNEST_BIN, or set ERNEST_NO_DOWNLOAD=1 to disable auto-download."
+        ) from exc
+    if os_name != "windows":
+        dest.chmod(0o755)
+
+
+def _repo_candidates() -> List[Path]:
+    """Dev-checkout candidates (repo root next to the package)."""
+    repo = Path(__file__).resolve().parents[2]
+    return [repo / "ernest.exe", repo / "ernest"]
+
+
+def ensure_ernest_bin(
+    cache: Optional[Path] = None,
+    verify: Optional[Callable[[Path], bool]] = None,
+    download: Optional[bool] = None,
+) -> str:
+    """Locate (or fetch) the ``ernest`` engine binary.
+
+    Discovery order: ``ERNEST_BIN`` → PATH → repo root (dev checkout) →
+    cache dir → auto-download from GitHub releases. ``verify`` is called
+    with the downloaded path (default: run ``<bin> version``); when it
+    fails the download is removed and the function raises.
     """
     env = os.environ.get("ERNEST_BIN")
     if env:
@@ -38,15 +126,50 @@ def find_ernest_bin() -> str:
     on_path = shutil.which("ernest")
     if on_path:
         return on_path
-    # Developer checkout: <repo>/python/ernest/runner.py -> <repo>/.
-    repo = Path(__file__).resolve().parents[2]
-    for candidate in (repo / "ernest.exe", repo / "ernest"):
+    for candidate in _repo_candidates():
         if candidate.is_file():
             return str(candidate)
-    raise FileNotFoundError(
-        "ernest binary not found: set ERNEST_BIN or put `ernest` on PATH "
-        "(build it from the repo with: go build -o ernest ./cmd/ernest)"
-    )
+    cache = cache or _cache_dir()
+    cached = _cached_binary(cache)
+    if cached.is_file():
+        return str(cached)
+    if download is None:
+        download = os.environ.get("ERNEST_NO_DOWNLOAD") != "1"
+    if not download:
+        raise FileNotFoundError(
+            "ernest binary not found: set ERNEST_BIN or put `ernest` on PATH "
+            "(build it from the repo with: go build -o ernest ./cmd/ernest)"
+        )
+    _download_binary(cached)
+    ok = verify(cached) if verify is not None else _runs_version(cached)
+    if not ok:
+        cached.unlink(missing_ok=True)
+        raise FileNotFoundError(
+            f"ernest: downloaded binary at {cached} failed the version check. "
+            "Rebuild from the repo and set ERNEST_BIN, or set ERNEST_NO_DOWNLOAD=1."
+        )
+    return str(cached)
+
+
+def _runs_version(binary: Path) -> bool:
+    """True when the binary executes and reports a version."""
+    try:
+        proc = subprocess.run(
+            [str(binary), "version"],
+            capture_output=True, text=True, timeout=30, check=False,
+        )
+        return proc.returncode == 0 and "ernest" in proc.stdout.lower()
+    except Exception:
+        return False
+
+
+def find_ernest_bin() -> str:
+    """Locate the ``ernest`` binary or raise ``FileNotFoundError``.
+
+    Full discovery policy — including cache + auto-download — lives in
+    :func:`ensure_ernest_bin`; this is the compatibility entry point.
+    """
+    return ensure_ernest_bin()
 
 
 def write_project(config: Dict[str, Any], directory: Path, overwrite: bool = True) -> Path:

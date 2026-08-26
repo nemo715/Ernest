@@ -49,7 +49,7 @@ func TestAnthropicChat(t *testing.T) {
 
 	p := NewAnthropic(AnthropicConfig{APIKey: "ak", Model: "claude-test", BaseURL: srv.URL})
 	cr, err := p.Chat(context.Background(), ChatRequest{
-		Model:    "claude-test",
+		Model: "claude-test",
 		Messages: []core.Message{
 			{Role: core.RoleSystem, Content: "be terse"},
 			core.NewUserMessage("hi"),

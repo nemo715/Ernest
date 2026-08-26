@@ -23,21 +23,21 @@ type MockTurn struct {
 
 // MockConfig configures the deterministic test provider.
 type MockConfig struct {
-	ID        string
-	Model     string
-	Script    []MockTurn // responses, one per model call
-	Default   MockTurn   // used when the script is exhausted
-	Stream    bool       // emit content as 1-char deltas in Stream()
-	Delay     time.Duration // per-chunk delay in Stream() (interrupt tests)
-	EmbedDim  int        // >0 enables Embed with deterministic vectors
-	EmbedErr  error
+	ID       string
+	Model    string
+	Script   []MockTurn    // responses, one per model call
+	Default  MockTurn      // used when the script is exhausted
+	Stream   bool          // emit content as 1-char deltas in Stream()
+	Delay    time.Duration // per-chunk delay in Stream() (interrupt tests)
+	EmbedDim int           // >0 enables Embed with deterministic vectors
+	EmbedErr error
 }
 
 // MockProvider is a fully deterministic provider used by tests and the
 // playground's "mock" provider option. It never touches the network.
 type MockProvider struct {
-	cfg MockConfig
-	mu  sync.Mutex
+	cfg   MockConfig
+	mu    sync.Mutex
 	calls int
 
 	// Requests records every ChatRequest for assertions.

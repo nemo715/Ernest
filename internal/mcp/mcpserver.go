@@ -283,7 +283,7 @@ func (s *Server) handleToolCall(ctx context.Context, id json.RawMessage, params 
 		isError = res.Status != "completed"
 	}
 	result := map[string]any{
-		"content": []map[string]any{{ "type": "text", "text": text }},
+		"content": []map[string]any{{"type": "text", "text": text}},
 		"isError": isError,
 	}
 	return rpcServerResult(id, result), nil

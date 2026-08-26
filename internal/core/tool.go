@@ -189,8 +189,8 @@ var HTTPFetch = MustTool[HTTPFetchArgs]("http_fetch", "Fetch a URL over HTTP(S) 
 })
 
 var (
-	htmlScriptRE = regexp.MustCompile(`(?is)<script\b[^>]*>.*?</script>`)
-	htmlStyleRE  = regexp.MustCompile(`(?is)<style\b[^>]*>.*?</style>`)
+	htmlScriptRE   = regexp.MustCompile(`(?is)<script\b[^>]*>.*?</script>`)
+	htmlStyleRE    = regexp.MustCompile(`(?is)<style\b[^>]*>.*?</style>`)
 	htmlBlockTagRE = regexp.MustCompile(`(?i)<(br\s*/?|/p|/div|/li|/tr|/h[1-6]|/table|/ul|/ol|/blockquote)\s*>`)
 	htmlAnyTagRE   = regexp.MustCompile(`<[^>]+>`)
 )

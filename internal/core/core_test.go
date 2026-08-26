@@ -11,14 +11,14 @@ func TestSchemaFromStruct(t *testing.T) {
 		Enabled bool `json:"enabled" jsonschema:"Whether it is enabled"`
 	}
 	type Args struct {
-		Query    string            `json:"query" jsonschema:"The search query"`
-		Limit    int               `json:"limit,omitempty" jsonschema:"Max results"`
-		Score    float64           `json:"score,omitempty"`
-		Tags     []string          `json:"tags,omitempty"`
-		Headers  map[string]string `json:"headers,omitempty"`
-		Nested   *Nested           `json:"nested,omitempty"`
-		Mode     string            `json:"mode,omitempty" enum:"fast,careful"`
-		Ignored  string            `json:"-"`
+		Query   string            `json:"query" jsonschema:"The search query"`
+		Limit   int               `json:"limit,omitempty" jsonschema:"Max results"`
+		Score   float64           `json:"score,omitempty"`
+		Tags    []string          `json:"tags,omitempty"`
+		Headers map[string]string `json:"headers,omitempty"`
+		Nested  *Nested           `json:"nested,omitempty"`
+		Mode    string            `json:"mode,omitempty" enum:"fast,careful"`
+		Ignored string            `json:"-"`
 	}
 	s, err := SchemaFromStruct(Args{})
 	if err != nil {
@@ -164,6 +164,22 @@ func TestToolSchemaAndValidation(t *testing.T) {
 	for _, name := range []string{"http_fetch", "calculator", "now"} {
 		if idx[name] == nil {
 			t.Fatalf("builtin tool %s missing", name)
+		}
+	}
+}
+
+func TestApprovalRisk(t *testing.T) {
+	cases := map[[2]string]string{
+		{"shell_exec", "shell_exec"}:     "critical",
+		{"send_email", ""}:               "critical",
+		{"file_write", "file_write"}:     "high",
+		{"browse page", "browser_click"}: "medium",
+		{"web_search", "web_search"}:     "medium",
+		{"custom action", "custom_tool"}: "low",
+	}
+	for in, want := range cases {
+		if got := ApprovalRisk(in[0], in[1]); got != want {
+			t.Errorf("ApprovalRisk(%q,%q) = %q, want %q", in[0], in[1], got, want)
 		}
 	}
 }

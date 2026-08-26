@@ -9,11 +9,14 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
+	"time"
 
-	"github.com/nemo715/Ernest/internal/agent"
 	"github.com/nemo715/Ernest/internal/a2a"
+	"github.com/nemo715/Ernest/internal/agent"
+	"github.com/nemo715/Ernest/internal/artifact"
 	"github.com/nemo715/Ernest/internal/browser"
 	"github.com/nemo715/Ernest/internal/core"
 	"github.com/nemo715/Ernest/internal/knowledge"
@@ -42,11 +45,11 @@ const a2aToolName = "a2a_call"
 // and every browser action are side-effectful by default; file_read,
 // file_list and web_search stay safe to run unattended.
 var defaultApprovalTools = map[string]bool{
-	core.ToolFileWrite:    true,
-	browser.NavigateName:  true,
-	browser.ReadName:      true,
-	browser.ClickName:     true,
-	browser.TypeName:      true,
+	core.ToolFileWrite:     true,
+	browser.NavigateName:   true,
+	browser.ReadName:       true,
+	browser.ClickName:      true,
+	browser.TypeName:       true,
 	browser.ScreenshotName: true,
 }
 
@@ -100,6 +103,16 @@ type AgentConfig struct {
 	// per-agent vector collection (in-memory by default, Qdrant when
 	// store.type is qdrant).
 	SemanticMemory bool `json:"semanticMemory,omitempty"`
+	// SessionHistory adds a session_history tool so the model can read
+	// its own conversation log positionally — recover earlier
+	// requirements and tool results instead of redoing work.
+	SessionHistory bool `json:"sessionHistory,omitempty"`
+	// MaxCostCents caps estimated spend per run (0 = off); the run
+	// stops with a budget-exceeded message when reached.
+	MaxCostCents float64 `json:"maxCostCents,omitempty"`
+	// Redact holds regex patterns replaced in user input before it
+	// enters history or the model (PII guardrail).
+	Redact []string `json:"redact,omitempty"`
 	// ToolSandbox is the base directory for the file/shell tool packs
 	// (file_read/file_write/file_list/shell_exec). Required when those
 	// tools are attached; relative paths resolve against the config
@@ -112,18 +125,20 @@ type AgentConfig struct {
 // ToolPolicyConfig tunes approval behavior for the tool packs.
 //
 // Guardrails (not optional):
+//
 //   - file_write and every browser tool require human approval by
 //     default; autoApprove is the explicit opt-out.
+//
 //   - shell_exec is disabled unless enableShell is true — and even then
 //     it ALWAYS requires approval (autoApprove may never contain it,
 //     enforced at validation) and every command is audit-logged in the
 //     run trace.
 //
-//	"toolPolicy": {
-//	  "enableShell": true,
-//	  "autoApprove": ["file_write"],
-//	  "requireApproval": ["file_read"]
-//	}
+//     "toolPolicy": {
+//     "enableShell": true,
+//     "autoApprove": ["file_write"],
+//     "requireApproval": ["file_read"]
+//     }
 type ToolPolicyConfig struct {
 	// EnableShell opts the agent into shell_exec (default false).
 	EnableShell bool `json:"enableShell,omitempty"`
@@ -173,6 +188,10 @@ type MCPServerConfig struct {
 	Command   string   `json:"command,omitempty"`
 	Args      []string `json:"args,omitempty"`
 	Enabled   *bool    `json:"enabled,omitempty"`
+	// TimeoutSeconds extends the per-request MCP timeout (default 60s).
+	// Set it for heavy-compute servers (simulators, notebook kernels)
+	// whose single tool calls can legitimately run for minutes.
+	TimeoutSeconds int `json:"timeoutSeconds,omitempty"`
 }
 
 // StoreConfig picks the session store.
@@ -200,7 +219,36 @@ type TeamConfig struct {
 	Members       []string `json:"members"`
 	Process       string   `json:"process,omitempty"` // hierarchical (default) | sequential
 	MaxIterations int      `json:"maxIterations,omitempty"`
-	Instructions  string   `json:"instructions,omitempty"`
+	// MaxParallel caps concurrent member runs inside one delegate_batch
+	// call (hierarchical teams only; default 4 when 0).
+	MaxParallel int `json:"maxParallel,omitempty"`
+	// Artifacts enables the delegated-work store for hierarchical
+	// teams: member outputs larger than artifactThreshold persist as
+	// artifacts and the leader receives a preview plus an
+	// artifact_read reference instead of the full text.
+	Artifacts bool `json:"artifacts,omitempty"`
+	// ArtifactThreshold caps inline output bytes when Artifacts is on
+	// (default 2000).
+	ArtifactThreshold int `json:"artifactThreshold,omitempty"`
+	// Verifier names an agent whose Instructions act as an LLM rubric:
+	// after synthesis the answer is scored 0..1, and below threshold
+	// the team revises (once per round, best score wins).
+	Verifier string `json:"verifier,omitempty"`
+	// VerifyMinScore is the verifier pass threshold 0..1 (default
+	// 0.7 when 0).
+	VerifyMinScore float64 `json:"verifyMinScore,omitempty"`
+	// SharedContext attaches a provenance-carrying team blackboard:
+	// the leader and every member get shared_write/shared_read/
+	// shared_list tools so siblings publish findings instead of
+	// duplicating work.
+	SharedContext bool   `json:"sharedContext,omitempty"`
+	Instructions  string `json:"instructions,omitempty"`
+	// Memory gives the whole crew one shared semantic memory: the leader
+	// and every member get remember/recall tools bound to a single
+	// collection (ernest_team_<name>), so facts any member learns are
+	// visible to everyone else. Requires the embeddings block (or mock
+	// providers) and conflicts with agent-level semanticMemory.
+	Memory bool `json:"memory,omitempty"`
 }
 
 // GuardConfig attaches an LLM-judged quality gate to a workflow step:
@@ -223,6 +271,11 @@ type WorkflowStepConfig struct {
 	DependsOn []string     `json:"dependsOn,omitempty"`
 	Retries   int          `json:"retries,omitempty"`
 	Guard     *GuardConfig `json:"guard,omitempty"`
+	// Condition skips the step when the state predicate is false
+	// (event-driven routing). Forms: "{{key}}",
+	// "{{key}} contains \"lit\"", "{{key}} !contains \"lit\"",
+	// "{{key}} == \"lit\"", "{{key}} != \"lit\"".
+	Condition string `json:"condition,omitempty"`
 }
 
 // WorkflowConfig describes a declarative step DAG over the configured
@@ -233,6 +286,15 @@ type WorkflowConfig struct {
 	Description string               `json:"description,omitempty"`
 	Steps       []WorkflowStepConfig `json:"steps"`
 	MaxRetries  int                  `json:"maxRetries,omitempty"`
+	// On makes the workflow event-driven: on the playground server, the
+	// workflow starts automatically whenever a run of the named agent,
+	// team or workflow completes (its output becomes the workflow input).
+	// Self-triggers are ignored.
+	On string `json:"on,omitempty"`
+	// Memory gives every step's agent one shared semantic memory bound
+	// to a single collection (ernest_workflow_<name>) — remember/recall
+	// are crew-level, not per-agent. Same requirements as team memory.
+	Memory bool `json:"memory,omitempty"`
 }
 
 // Load reads and validates the config file at path.
@@ -259,9 +321,12 @@ func (c *Config) Validate() error {
 		return fmt.Errorf("no agents defined")
 	}
 	switch strings.ToLower(c.Store.Type) {
-	case "", "memory", "inmem", "in-memory", "sqlite", "qdrant":
+	case "", "memory", "inmem", "in-memory", "sqlite", "qdrant", "postgres":
 	default:
-		return fmt.Errorf("unknown store type %q (memory|sqlite|qdrant)", c.Store.Type)
+		return fmt.Errorf("unknown store type %q (memory|sqlite|postgres|qdrant)", c.Store.Type)
+	}
+	if strings.EqualFold(c.Store.Type, "postgres") && strings.TrimSpace(c.Store.DSN) == "" {
+		return fmt.Errorf(`store.type "postgres" requires store.dsn (or ERNEST_STORE_DSN)`)
 	}
 	seen := map[string]bool{}
 	for _, a := range c.Agents {
@@ -292,6 +357,14 @@ func (c *Config) Validate() error {
 		}
 		if err := validateToolPolicy(a); err != nil {
 			return err
+		}
+		if a.MaxCostCents < 0 {
+			return fmt.Errorf("agent %q: maxCostCents must be >= 0", a.Name)
+		}
+		for _, p := range a.Redact {
+			if _, err := regexp.Compile(p); err != nil {
+				return fmt.Errorf("agent %q: redact pattern %q: %v", a.Name, p, err)
+			}
 		}
 	}
 	// Knowledge + semantic memory rules.
@@ -337,10 +410,15 @@ func (c *Config) Validate() error {
 			}
 		}
 	}
-	if err := c.validateTeams(seen); err != nil {
+	memoryClaims := map[string]string{} // agent name -> owning shared-memory scope
+	if err := c.validateTeams(seen, memoryClaims); err != nil {
 		return err
 	}
-	if err := c.validateWorkflows(seen); err != nil {
+	teamNames := map[string]bool{}
+	for _, t := range c.Teams {
+		teamNames[t.Name] = true
+	}
+	if err := c.validateWorkflows(seen, teamNames, memoryClaims); err != nil {
 		return err
 	}
 	return nil
@@ -408,7 +486,7 @@ func knownToolName(t string) bool {
 
 // validateTeams checks team shapes: unique names, existing agents and
 // a known process mode.
-func (c *Config) validateTeams(agents map[string]bool) error {
+func (c *Config) validateTeams(agents map[string]bool, memoryClaims map[string]string) error {
 	teamSeen := map[string]bool{}
 	for _, t := range c.Teams {
 		if t.Name == "" {
@@ -434,13 +512,80 @@ func (c *Config) validateTeams(agents map[string]bool) error {
 		default:
 			return fmt.Errorf("team %q: unknown process %q (hierarchical|sequential)", t.Name, t.Process)
 		}
+		if t.MaxParallel < 0 {
+			return fmt.Errorf("team %q: maxParallel must be >= 0", t.Name)
+		}
+		if strings.EqualFold(t.Process, "sequential") && t.MaxParallel > 0 {
+			return fmt.Errorf("team %q: maxParallel only applies to hierarchical teams", t.Name)
+		}
+		if t.ArtifactThreshold < 0 {
+			return fmt.Errorf("team %q: artifactThreshold must be >= 0", t.Name)
+		}
+		if strings.EqualFold(t.Process, "sequential") && t.Artifacts {
+			return fmt.Errorf("team %q: artifacts only applies to hierarchical teams", t.Name)
+		}
+		if t.ArtifactThreshold > 0 && !t.Artifacts {
+			return fmt.Errorf("team %q: artifactThreshold requires \"artifacts\": true", t.Name)
+		}
+		if t.Verifier != "" && !agents[t.Verifier] {
+			return fmt.Errorf("team %q: unknown verifier %q", t.Name, t.Verifier)
+		}
+		if t.VerifyMinScore < 0 || t.VerifyMinScore > 1 {
+			return fmt.Errorf("team %q: verifyMinScore must be within 0..1", t.Name)
+		}
+		if t.Memory {
+			if err := c.validateSharedMemory(t.Name, "team", append([]string{t.Leader}, t.Members...), memoryClaims); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// agentByName returns the config of the named agent (nil when absent).
+func (c *Config) agentByName(name string) *AgentConfig {
+	for i := range c.Agents {
+		if c.Agents[i].Name == name {
+			return &c.Agents[i]
+		}
+	}
+	return nil
+}
+
+// validateSharedMemory enforces the crew-level memory rules for one
+// team/workflow: no participant may already run its own semantic
+// memory, no participant may belong to another shared-memory crew
+// (each agent gets exactly one remember/recall pair backed by one
+// knowledge base), and embeddings must be available (an "embeddings"
+// block, or every participant on the mock provider).
+func (c *Config) validateSharedMemory(scope, kind string, names []string, memoryClaims map[string]string) error {
+	for _, n := range names {
+		ac := c.agentByName(n)
+		if ac != nil && ac.SemanticMemory {
+			return fmt.Errorf("%s %q: shared memory conflicts with agent %q which already has semanticMemory", kind, scope, n)
+		}
+		if prev, ok := memoryClaims[n]; ok && prev != kind+" "+scope {
+			return fmt.Errorf("%s %q: shared memory conflicts with agent %q which already participates in %s", kind, scope, n, prev)
+		}
+		memoryClaims[n] = kind + " " + scope
+	}
+	if c.Embeddings.Provider != "" {
+		return nil
+	}
+	for _, n := range names {
+		ac := c.agentByName(n)
+		if ac != nil && !strings.EqualFold(ac.Provider, "mock") {
+			return fmt.Errorf("%s %q: shared memory needs an \"embeddings\" block when participants are not on the mock provider", kind, scope)
+		}
 	}
 	return nil
 }
 
 // validateWorkflows checks workflow shapes: unique names and steps,
-// existing agents, valid dependencies and no cycles.
-func (c *Config) validateWorkflows(agents map[string]bool) error {
+// existing agents, valid dependencies, no cycles, and that "on"
+// triggers reference a known agent/team/workflow other than the
+// workflow itself.
+func (c *Config) validateWorkflows(agents, teamNames map[string]bool, memoryClaims map[string]string) error {
 	wfSeen := map[string]bool{}
 	for _, w := range c.Workflows {
 		if w.Name == "" {
@@ -450,6 +595,9 @@ func (c *Config) validateWorkflows(agents map[string]bool) error {
 			return fmt.Errorf("duplicate workflow %q", w.Name)
 		}
 		wfSeen[w.Name] = true
+		if w.On == w.Name {
+			return fmt.Errorf("workflow %q: \"on\" cannot reference the workflow itself (self-trigger)", w.Name)
+		}
 		stepNames := map[string]bool{}
 		for _, s := range w.Steps {
 			if s.Name == "" {
@@ -465,6 +613,11 @@ func (c *Config) validateWorkflows(agents map[string]bool) error {
 			if s.Guard != nil && s.Guard.Rubric == "" {
 				return fmt.Errorf("workflow %q: step %q: guard requires a rubric", w.Name, s.Name)
 			}
+			if s.Condition != "" {
+				if _, err := workflow.ParseCondition(s.Condition); err != nil {
+					return fmt.Errorf("workflow %q: step %q: %v", w.Name, s.Name, err)
+				}
+			}
 		}
 		for _, s := range w.Steps {
 			for _, d := range s.DependsOn {
@@ -475,6 +628,23 @@ func (c *Config) validateWorkflows(agents map[string]bool) error {
 		}
 		if hasCycle(w.Steps) {
 			return fmt.Errorf("workflow %q: dependency cycle detected", w.Name)
+		}
+		if w.Memory {
+			names := make([]string, 0, len(w.Steps))
+			for _, s := range w.Steps {
+				names = append(names, s.Agent)
+			}
+			if err := c.validateSharedMemory(w.Name, "workflow", names, memoryClaims); err != nil {
+				return err
+			}
+		}
+	}
+	for _, w := range c.Workflows {
+		if w.On == "" {
+			continue
+		}
+		if !agents[w.On] && !teamNames[w.On] && !wfSeen[w.On] {
+			return fmt.Errorf("workflow %q: \"on\" references unknown agent/team/workflow %q", w.Name, w.On)
 		}
 	}
 	return nil
@@ -551,6 +721,7 @@ func (c *Config) validateEmbeddings() error {
 		return fmt.Errorf("embeddings: unknown provider %q (mock|openai|compatible|ollama)", c.Embeddings.Provider)
 	}
 }
+
 type Runtime struct {
 	Agents []*agent.Agent
 	Store  storage.SessionStore
@@ -582,6 +753,15 @@ func (c *Config) Build(env func(string) string) (*Runtime, error) {
 		if err != nil {
 			return nil, err
 		}
+	case "postgres":
+		dsn := c.Store.DSN
+		if dsn == "" {
+			dsn = env("ERNEST_STORE_DSN")
+		}
+		rt.Store, err = storage.NewPostgresStore(dsn)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	// MCP clients (named, so agents can reference them).
@@ -591,11 +771,15 @@ func (c *Config) Build(env func(string) string) (*Runtime, error) {
 			continue
 		}
 		var cl *mcp.Client
+		opts := mcp.Options{Name: "ernest"}
+		if mc.TimeoutSeconds > 0 {
+			opts.Timeout = time.Duration(mc.TimeoutSeconds) * time.Second
+		}
 		switch mc.Transport {
 		case "", "stdio":
-			cl, err = mcp.NewStdio(mc.Command, mc.Args, mcp.Options{Name: "ernest"})
+			cl, err = mcp.NewStdio(mc.Command, mc.Args, opts)
 		case "http":
-			cl, err = mcp.NewHTTP(mc.URL, mcp.Options{Name: "ernest"})
+			cl, err = mcp.NewHTTP(mc.URL, opts)
 		}
 		if err != nil {
 			rt.Close()
@@ -613,7 +797,7 @@ func (c *Config) Build(env func(string) string) (*Runtime, error) {
 		}
 		rt.Agents = append(rt.Agents, ag)
 	}
-	if err := rt.buildOrchestration(c); err != nil {
+	if err := rt.buildOrchestration(c, env); err != nil {
 		rt.Close()
 		return nil, err
 	}
@@ -622,7 +806,7 @@ func (c *Config) Build(env func(string) string) (*Runtime, error) {
 
 // buildOrchestration builds the config-declared teams and workflows
 // from the runtime agents.
-func (rt *Runtime) buildOrchestration(c *Config) error {
+func (rt *Runtime) buildOrchestration(c *Config, env func(string) string) error {
 	rt.Teams = map[string]*team.Team{}
 	rt.Workflows = map[string]*workflow.Workflow{}
 	agentByName := map[string]*agent.Agent{}
@@ -634,11 +818,47 @@ func (rt *Runtime) buildOrchestration(c *Config) error {
 		for _, m := range tc.Members {
 			members = append(members, agentByName[m])
 		}
+		if tc.Memory {
+			participants := append([]*agent.Agent{agentByName[tc.Leader]}, members...)
+			acs := make([]AgentConfig, 0, len(participants))
+			for _, p := range participants {
+				if p != nil {
+					if ac := c.agentByName(p.Name); ac != nil {
+						acs = append(acs, *ac)
+					}
+				}
+			}
+			kb, err := c.sharedMemoryKB("ernest_team_"+tc.Name, acs, env)
+			if err != nil {
+				return fmt.Errorf("team %q: %w", tc.Name, err)
+			}
+			for _, p := range participants {
+				attachSharedMemory(p, kb)
+			}
+		}
 		t := team.New(tc.Name, agentByName[tc.Leader], members...)
 		t.Description = tc.Description
 		t.Instructions = tc.Instructions
 		if tc.MaxIterations > 0 {
 			t.MaxIterations = tc.MaxIterations
+		}
+		if tc.MaxParallel > 0 {
+			t.MaxParallel = tc.MaxParallel
+		}
+		if tc.Artifacts {
+			t.Artifacts = artifact.NewStore()
+			if tc.ArtifactThreshold > 0 {
+				t.ArtifactThreshold = tc.ArtifactThreshold
+			}
+		}
+		if tc.Verifier != "" {
+			t.Verifier = agentByName[tc.Verifier]
+			if tc.VerifyMinScore > 0 {
+				t.VerifyMinScore = tc.VerifyMinScore
+			}
+		}
+		if tc.SharedContext {
+			t.EnableSharedContext()
 		}
 		if strings.EqualFold(tc.Process, "sequential") {
 			t.Process = "sequential"
@@ -648,6 +868,30 @@ func (rt *Runtime) buildOrchestration(c *Config) error {
 		rt.Teams[tc.Name] = t
 	}
 	for _, wc := range c.Workflows {
+		if wc.Memory {
+			seen := map[string]bool{}
+			var participants []*agent.Agent
+			var acs []AgentConfig
+			for _, sc := range wc.Steps {
+				if seen[sc.Agent] {
+					continue
+				}
+				seen[sc.Agent] = true
+				if ag := agentByName[sc.Agent]; ag != nil {
+					participants = append(participants, ag)
+					if ac := c.agentByName(sc.Agent); ac != nil {
+						acs = append(acs, *ac)
+					}
+				}
+			}
+			kb, err := c.sharedMemoryKB("ernest_workflow_"+wc.Name, acs, env)
+			if err != nil {
+				return fmt.Errorf("workflow %q: %w", wc.Name, err)
+			}
+			for _, p := range participants {
+				attachSharedMemory(p, kb)
+			}
+		}
 		specs := make([]workflow.StepSpec, 0, len(wc.Steps))
 		for _, sc := range wc.Steps {
 			sp := workflow.StepSpec{
@@ -656,6 +900,7 @@ func (rt *Runtime) buildOrchestration(c *Config) error {
 				Prompt:    sc.Prompt,
 				DependsOn: sc.DependsOn,
 				Retries:   sc.Retries,
+				Condition: sc.Condition,
 			}
 			if sc.Guard != nil {
 				sp.Guard = &workflow.GuardSpec{Rubric: sc.Guard.Rubric, MinScore: sc.Guard.MinScore}
@@ -667,6 +912,7 @@ func (rt *Runtime) buildOrchestration(c *Config) error {
 			return err
 		}
 		wf.Description = wc.Description
+		wf.On = wc.On
 		rt.Workflows[wc.Name] = wf
 	}
 	return nil
@@ -757,6 +1003,13 @@ func (c *Config) buildAgent(ac AgentConfig, env func(string) string, store stora
 	ag.MaxIterations = ac.MaxIterations
 	ag.ToolSandbox = c.resolveSandbox(ac.ToolSandbox)
 	ag.RequireApprovalTools = approvalTools(ac)
+	ag.SessionHistory = ac.SessionHistory
+	if ac.MaxCostCents > 0 {
+		ag.MaxCostCents = ac.MaxCostCents
+	}
+	if len(ac.Redact) > 0 {
+		ag.RedactPatterns = ac.Redact
+	}
 	if len(ac.Tools) > 0 {
 		byName := core.ToolsByName(core.BuiltinTools)
 		browserByName := core.ToolsByName(browser.Tools)
@@ -858,9 +1111,9 @@ func (c *Config) embedder(ac AgentConfig, env func(string) string) (llm.Embedder
 			key = env(ec.APIKeyEnv)
 		}
 		p, _ := llm.NewOpenAICompat(llm.OpenAICompatConfig{
-			BaseURL:   ec.BaseURL,
-			APIKey:    key,
-			Model:     model,
+			BaseURL:    ec.BaseURL,
+			APIKey:     key,
+			Model:      model,
 			EmbedModel: model,
 		}).(llm.Embedder)
 		return p, nil
@@ -880,6 +1133,33 @@ func (c *Config) vectorStore() vector.VectorStore {
 		return vector.NewQdrantStore(vector.QdrantConfig{BaseURL: c.Store.DSN})
 	}
 	return vector.NewInMemoryStore()
+}
+
+// sharedMemoryKB builds one shared semantic-memory knowledge base for a
+// crew (team or workflow). The embedder fallback follows the first
+// participant's provider; validation guarantees this is mock when no
+// "embeddings" block is configured.
+func (c *Config) sharedMemoryKB(scope string, acs []AgentConfig, env func(string) string) (*knowledge.KnowledgeBase, error) {
+	if len(acs) == 0 {
+		return nil, fmt.Errorf("shared memory: no participants")
+	}
+	emb, err := c.embedder(acs[0], env)
+	if err != nil {
+		return nil, err
+	}
+	kb := knowledge.New(c.vectorStore(), emb, knowledge.ChunkOptions{ChunkSize: 400})
+	kb.SetCollection(scope)
+	return kb, nil
+}
+
+// attachSharedMemory wires the remember/recall tools of a crew
+// participant to the shared knowledge base.
+func attachSharedMemory(ag *agent.Agent, kb *knowledge.KnowledgeBase) {
+	if ag == nil {
+		return
+	}
+	ag.SemanticMemory = kb
+	ag.Tools = append(ag.Tools, agent.MemoryTools(kb)...)
 }
 
 // ingestKnowledge embeds and stores every configured source. Relative

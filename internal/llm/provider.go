@@ -13,13 +13,13 @@ import (
 
 // ChatRequest is a single model call.
 type ChatRequest struct {
-	Model        string
-	Messages     []core.Message
-	Tools        []*core.Tool
-	Temperature  *float64
-	MaxTokens    int
-	Stop         []string
-	ResponseSchema *core.Schema // structured output (JSON mode)
+	Model              string
+	Messages           []core.Message
+	Tools              []*core.Tool
+	Temperature        *float64
+	MaxTokens          int
+	Stop               []string
+	ResponseSchema     *core.Schema // structured output (JSON mode)
 	ResponseSchemaName string
 }
 

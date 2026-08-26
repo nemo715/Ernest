@@ -56,3 +56,10 @@ pip.log
 examples/quantum-lab/playground.*
 examples/quantum-lab/build/*_run.py
 
+
+# agent-tooling + local scratch
+/.jspace/
+/.opencode/
+/_check_*.png
+/_shot_*.png
+/.pytest-dsl-roundtrip.json

@@ -20,7 +20,7 @@ operational surface, and depth of tooling.
 |---|---|---|
 | Language | Go core + Python SDK/DSL | Python |
 | Authoring | `ernest.json` (declarative) or Python DSL (`Agent`/`Task`/`Crew`) | Python (`Agent`, `Task`, `Crew`, `Flow`) |
-| Orchestration | Teams (hierarchical/sequential), workflows (DAG steps, guards, retries) — config **or** Python | Crews (sequential/hierarchical processes), Flows (event-driven), @-decorator routes |
+| Orchestration | Teams (hierarchical/sequential), workflows (DAG steps, guards, retries) — config **or** Python; hierarchical leaders get `delegate_batch` (concurrent fan-out with per-member error isolation and structured delegation contracts) | Crews (sequential/hierarchical processes), Flows (event-driven), @-decorator routes |
 | LLM providers | OpenAI-compatible endpoint (OpenRouter, Groq, Ollama, vLLM…) + mock | ~everything via litellm + custom LLM classes |
 | Tools | Built-ins (calculator, http_fetch, web_search, sandboxed file/shell, browser) + MCP + custom tools (Go/Python) | LangChain tools + custom @tool + MCP |
 | Human-in-the-loop | First-class: approval events stream to UI/SDK; deny is enforced | `human_input` flag + human feedback modes |
@@ -55,6 +55,33 @@ operational surface, and depth of tooling.
 - **Streaming as the contract**: every event (token delta, tool call,
   approval, delegation, metrics) streams over SSE *and* WebSocket by
   default — clients render live progress without polling.
+- **Parallel fan-out with contracts** (measured pattern from
+  Anthropic's multi-agent research system): `delegate_batch` runs
+  independent member tasks concurrently with per-member error
+  isolation, and structured contracts (objective/output format/shared
+  context/boundaries) target the dominant failure mode — vague
+  delegation causing duplicate work. Optional artifact mode stores big
+  member outputs and hands the leader a reference + preview, so
+  subagent results stop being copied through the coordinator's
+  context window.
+- **Evaluator-optimizer teams**: a `verifier` agent LLM-judges every
+  synthesis against its rubric and drives one revision pass when the
+  score falls short — the workflow-guard quality gate, applied to
+  free-form team output.
+- **Self-serve reliability**: MAST-aligned failure tags on eval
+  results, risk tiers on approval events for triaged HITL queues, and
+  a `session_history` tool so agents recover their own context
+  instead of redoing work.
+- **Provenance blackboard**: optional team shared context gives every
+  member publish/read access to findings with writer + version on
+  every entry — correlated evidence is visible as correlated instead
+  of counted twice.
+- **Crash-proof HITL**: approvals and blocked calls live in the
+  durable session, so `WakeSession` recovers interrupted runs after a
+  process restart — no pet processes to nurse.
+- **Credential isolation**: sandboxed shell commands run against an
+  allowlisted environment; agent-generated commands cannot reach API
+  keys held by the ernest process.
 - **Deterministic mock provider**: entire crews/workflows/teams run
   scripted, keyless, offline — demos, CI and eval gates run anywhere.
 - **HITL enforcement**: denied tools are structurally guaranteed not to
@@ -72,12 +99,9 @@ operational surface, and depth of tooling.
   unmeasured in [TEST.md](../TEST.md)); CrewAI has years of production
   mileage there.
 - **No SaaS**: observability, multi-tenant orchestration and auth are
-  DIY (Postgres backend exists but is not wired into config validation
-  yet).
+  DIY.
 - **Fewer built-in integrations**: anything beyond the built-ins goes
   through MCP — which is an escape hatch, not a catalog.
-- **Guardrails** (token/cost caps, deny-lists, redaction) are Go API
-  fields today, not `ernest.json` fields.
 
 ## Bottom line
 
