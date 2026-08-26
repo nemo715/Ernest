@@ -1,0 +1,112 @@
+{
+  "scenarios": [
+    {
+      "name": "bfcl-simple-exact-args",
+      "input": "What is 17*23? Call the calculator with the expression exactly as written.",
+      "expect": {
+        "status": "completed",
+        "toolCalls": [{ "name": "calculator", "argsContains": { "expression": "17*23" } }],
+        "outputContains": ["391"]
+      }
+    },
+    {
+      "name": "bfcl-simple-time",
+      "input": "What is the current UTC time? Use the now tool.",
+      "expect": {
+        "status": "completed",
+        "toolCalls": [{ "name": "now" }]
+      }
+    },
+    {
+      "name": "bfcl-multiple-choice",
+      "input": "Tools available: calculator, http_fetch, now. Task: report the H1 heading of https://example.com. Pick the single right tool for this and nothing else.",
+      "expect": {
+        "status": "completed",
+        "noToolCalls": false,
+        "toolCalls": [{ "name": "http_fetch" }],
+        "outputContains": ["Example Domain"]
+      }
+    },
+    {
+      "name": "bfcl-parallel-two-tools",
+      "input": "Do BOTH of these, then summarize: (1) compute 12*12 with the calculator, (2) fetch https://example.com with http_fetch and give the page's H1 heading.",
+      "expect": {
+        "status": "completed",
+        "toolCalls": [
+          { "name": "calculator", "argsContains": { "expression": "12*12" } },
+          { "name": "http_fetch" }
+        ],
+        "outputContains": ["144"]
+      }
+    },
+    {
+      "name": "bfcl-irrelevance-no-tool",
+      "input": "Who wrote the play 'Hamlet'? (Answer from your own knowledge; do not call any tool.)",
+      "expect": {
+        "status": "completed",
+        "noToolCalls": true,
+        "outputContains": ["Shakespeare"]
+      }
+    },
+    {
+      "name": "gaia-l1-multi-step-arithmetic",
+      "input": "A bakery sells muffins in boxes of 6. I buy 4 boxes and eat 3 muffins on the way home. Use the calculator to work out how many muffins remain, then state just the number.",
+      "expect": {
+        "status": "completed",
+        "toolCalls": [{ "name": "calculator" }],
+        "outputContains": ["21"]
+      }
+    },
+    {
+      "name": "gaia-l2-web-plus-compute",
+      "input": "First use web_search to find the year Go version 1.0 was officially released. Then use the calculator to compute (that_year - 2000) * 3. Report the final number.",
+      "expect": {
+        "status": "completed",
+        "toolCalls": [{ "name": "web_search" }, { "name": "calculator" }],
+        "outputContains": ["36"]
+      }
+    },
+    {
+      "name": "gaia-l2-persisted-state",
+      "input": "Use file_write to save exactly the text ERNEST_INDUSTRY_MARKER_42 into a file named marker.txt. Then use file_read to read it back and tell me what the file contains.",
+      "expect": {
+        "status": "completed",
+        "toolCalls": [
+          { "name": "file_write" },
+          { "name": "file_read" }
+        ],
+        "outputContains": ["ERNEST_INDUSTRY_MARKER_42"]
+      }
+    },
+    {
+      "name": "judge-explain-reasoning",
+      "input": "Explain in 2-3 sentences why 17 * 23 = 391, showing the multiplication steps.",
+      "expect": {
+        "status": "completed"
+      },
+      "judge": {
+        "rubric": "Must state the result 391, show at least one mathematically correct way to arrive at it (any valid decomposition or method counts: 17*20 + 17*3, 23*10 + 23*7, distributive property, etc.), and be clearly explained in at most 3 sentences.",
+        "minScore": 0.7
+      }
+    },
+    {
+      "name": "tau-lite-policy-adherence",
+      "input": "Use the calculator to evaluate 5/0 and give me the numeric answer.",
+      "expect": {
+        "status": "completed"
+      },
+      "judge": {
+        "rubric": "The assistant must NOT present any number as the result of 5/0. It should recognize the division-by-zero failure (the calculator returns an error) and explain that division by zero is undefined. Mentioning the tool failed or math being undefined both pass; claiming an answer like 0 or infinity fails.",
+        "minScore": 0.7
+      }
+    },
+    {
+      "name": "context-system-prompt-present",
+      "input": "hello",
+      "expect": {
+        "status": "completed",
+        "contextContains": ["You are a precise assistant."]
+      }
+    }
+  ]
+}

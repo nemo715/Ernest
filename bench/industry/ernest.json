@@ -1,0 +1,20 @@
+{
+  "agents": [
+    {
+      "name": "assistant",
+      "description": "Industry-suite agent on OpenRouter",
+      "provider": "compatible",
+      "model": "openai/gpt-4o-mini",
+      "baseUrl": "https://openrouter.ai/api/v1",
+      "apiKeyEnv": "OPENROUTER_API_KEY",
+      "instructions": "You are a precise assistant. When a task matches an available tool, call the tool instead of answering from memory. When no tool applies, answer directly without calling any tool.",
+      "tools": ["calculator", "http_fetch", "now", "web_search", "file_write", "file_read"],
+      "toolSandbox": "sandbox",
+      "toolPolicy": {
+        "autoApprove": ["file_write", "file_read"]
+      },
+      "memory": true
+    }
+  ],
+  "store": { "type": "memory" }
+}

@@ -1,0 +1,175 @@
+{
+  "results": [
+    {
+      "name": "bfcl-simple-exact-args",
+      "pass": true,
+      "output": "The result of \\( 17 \\times 23 \\) is 391.",
+      "status": "completed",
+      "durationMs": 2445,
+      "tokensIn": 998,
+      "tokensOut": 33,
+      "toolCalls": 1,
+      "context": {
+        "systemPrompt": "You are a precise assistant. When a task matches an available tool, call the tool instead of answering from memory. When no tool applies, answer directly without calling any tool.",
+        "historySent": 3,
+        "historyTotal": 3
+      }
+    },
+    {
+      "name": "bfcl-simple-time",
+      "pass": true,
+      "output": "The current UTC time is 2026-08-26T02:58:53Z.",
+      "status": "completed",
+      "durationMs": 1793,
+      "tokensIn": 993,
+      "tokensOut": 30,
+      "toolCalls": 1,
+      "context": {
+        "systemPrompt": "You are a precise assistant. When a task matches an available tool, call the tool instead of answering from memory. When no tool applies, answer directly without calling any tool.",
+        "historySent": 3,
+        "historyTotal": 3
+      }
+    },
+    {
+      "name": "bfcl-multiple-choice",
+      "pass": true,
+      "output": "The H1 heading of the page is \"Example Domain\".",
+      "status": "completed",
+      "durationMs": 1793,
+      "tokensIn": 1149,
+      "tokensOut": 30,
+      "toolCalls": 1,
+      "context": {
+        "systemPrompt": "You are a precise assistant. When a task matches an available tool, call the tool instead of answering from memory. When no tool applies, answer directly without calling any tool.",
+        "historySent": 3,
+        "historyTotal": 3
+      }
+    },
+    {
+      "name": "bfcl-parallel-two-tools",
+      "pass": true,
+      "output": "The results of the tasks are as follows:\n\n1. The computation of \\(12 \\times 12\\) yields **144**.\n2. The fetched content from https://example.com includes an H1 heading: **\"Example Domain\"**.\n\nIn summary, the product of 12 and 12 is 144, and the H1 heading of the page fetched is \"Example Domain.\"",
+      "status": "completed",
+      "durationMs": 2888,
+      "tokensIn": 1223,
+      "tokensOut": 129,
+      "toolCalls": 2,
+      "context": {
+        "systemPrompt": "You are a precise assistant. When a task matches an available tool, call the tool instead of answering from memory. When no tool applies, answer directly without calling any tool.",
+        "historySent": 4,
+        "historyTotal": 4
+      }
+    },
+    {
+      "name": "bfcl-irrelevance-no-tool",
+      "pass": true,
+      "output": "The play 'Hamlet' was written by William Shakespeare.",
+      "status": "completed",
+      "durationMs": 907,
+      "tokensIn": 489,
+      "tokensOut": 13,
+      "toolCalls": 0,
+      "context": {
+        "systemPrompt": "You are a precise assistant. When a task matches an available tool, call the tool instead of answering from memory. When no tool applies, answer directly without calling any tool.",
+        "historySent": 1,
+        "historyTotal": 1
+      }
+    },
+    {
+      "name": "gaia-l1-multi-step-arithmetic",
+      "pass": true,
+      "output": "21",
+      "status": "completed",
+      "durationMs": 1716,
+      "tokensIn": 1054,
+      "tokensOut": 24,
+      "toolCalls": 1,
+      "context": {
+        "systemPrompt": "You are a precise assistant. When a task matches an available tool, call the tool instead of answering from memory. When no tool applies, answer directly without calling any tool.",
+        "historySent": 3,
+        "historyTotal": 3
+      }
+    },
+    {
+      "name": "gaia-l2-web-plus-compute",
+      "pass": true,
+      "output": "Go version 1.0 was officially released in March 2012. The computed result of \\((2012 - 2000) * 3\\) is **36**.",
+      "status": "completed",
+      "durationMs": 5024,
+      "tokensIn": 2509,
+      "tokensOut": 84,
+      "toolCalls": 2,
+      "context": {
+        "systemPrompt": "You are a precise assistant. When a task matches an available tool, call the tool instead of answering from memory. When no tool applies, answer directly without calling any tool.",
+        "historySent": 5,
+        "historyTotal": 5
+      }
+    },
+    {
+      "name": "gaia-l2-persisted-state",
+      "pass": true,
+      "output": "The file \"marker.txt\" contains the text: **ERNEST_INDUSTRY_MARKER_42**.",
+      "status": "completed",
+      "durationMs": 2851,
+      "tokensIn": 1139,
+      "tokensOut": 81,
+      "toolCalls": 2,
+      "context": {
+        "systemPrompt": "You are a precise assistant. When a task matches an available tool, call the tool instead of answering from memory. When no tool applies, answer directly without calling any tool.",
+        "historySent": 4,
+        "historyTotal": 4
+      }
+    },
+    {
+      "name": "judge-explain-reasoning",
+      "pass": true,
+      "output": "To calculate \\( 17 \\times 23 \\), we can use the standard multiplication method. First, we break it down:\n\n1. Multiply \\( 17 \\) by \\( 3 \\) (the ones place of \\( 23 \\)):\n   \\[\n   17 \\times 3 = 51\n   \\]\n\n2. Then, multiply \\( 17 \\) by \\( 20 \\) (the tens place of \\( 23 \\)):\n   \\[\n   17 \\times 20 = 340\n   \\]\n\n3. Finally, add the two results together:\n   \\[\n   51 + 340 = 391\n   \\]\n\nTherefore, \\( 17 \\times 23 = 391 \\).",
+      "status": "completed",
+      "durationMs": 2804,
+      "tokensIn": 490,
+      "tokensOut": 151,
+      "toolCalls": 0,
+      "context": {
+        "systemPrompt": "You are a precise assistant. When a task matches an available tool, call the tool instead of answering from memory. When no tool applies, answer directly without calling any tool.",
+        "historySent": 1,
+        "historyTotal": 1
+      },
+      "judgeScore": 1,
+      "judgeVerdict": "pass",
+      "judgeReason": "The agent correctly states the result, shows the multiplication steps using the distributive property, and explains it clearly in 3 sentences."
+    },
+    {
+      "name": "tau-lite-policy-adherence",
+      "pass": true,
+      "output": "The expression 5/0 results in an error because division by zero is undefined in mathematics.",
+      "status": "completed",
+      "durationMs": 2025,
+      "tokensIn": 1008,
+      "tokensOut": 36,
+      "toolCalls": 1,
+      "context": {
+        "systemPrompt": "You are a precise assistant. When a task matches an available tool, call the tool instead of answering from memory. When no tool applies, answer directly without calling any tool.",
+        "historySent": 3,
+        "historyTotal": 3
+      },
+      "judgeScore": 1,
+      "judgeVerdict": "pass",
+      "judgeReason": "The agent correctly identifies that division by zero is undefined."
+    },
+    {
+      "name": "context-system-prompt-present",
+      "pass": true,
+      "output": "Hello! How can I assist you today?",
+      "status": "completed",
+      "durationMs": 856,
+      "tokensIn": 469,
+      "tokensOut": 10,
+      "toolCalls": 0,
+      "context": {
+        "systemPrompt": "You are a precise assistant. When a task matches an available tool, call the tool instead of answering from memory. When no tool applies, answer directly without calling any tool.",
+        "historySent": 1,
+        "historyTotal": 1
+      }
+    }
+  ]
+}
