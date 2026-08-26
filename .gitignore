@@ -66,3 +66,5 @@ examples/quantum-lab/build/*_run.py
 
 # release build output
 /dist/
+
+bench/industry/sandbox/
