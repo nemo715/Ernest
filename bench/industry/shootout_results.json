@@ -1,0 +1,110 @@
+{
+  "fetch-describe/ernest": {
+    "n": 5,
+    "passed": 5,
+    "median_wall_ms": 2029,
+    "median_tokens_in": 665,
+    "median_tokens_out": 41,
+    "median_tool_calls": 1,
+    "last_output_snip": "The page is a placeholder site for \"Example Domain,\" intended for use in documentation examples without needing permission."
+  },
+  "fetch-describe/langchain": {
+    "n": 5,
+    "passed": 5,
+    "median_wall_ms": 2066,
+    "median_tokens_in": 440,
+    "median_tokens_out": 35,
+    "median_tool_calls": 1,
+    "last_output_snip": "The page is about the \"Example Domain,\" which is intended for use in documentation examples without needing permission."
+  },
+  "fetch-describe/crewai": {
+    "n": 5,
+    "passed": 5,
+    "median_wall_ms": 1908,
+    "median_tokens_in": 1644,
+    "median_tokens_out": 113,
+    "median_tool_calls": 1,
+    "last_output_snip": "The page is about an example domain designated for use in documentation and educational examples."
+  },
+  "exact-arithmetic/ernest": {
+    "n": 5,
+    "passed": 5,
+    "median_wall_ms": 1952,
+    "median_tokens_in": 534,
+    "median_tokens_out": 31,
+    "median_tool_calls": 1,
+    "last_output_snip": "The result of 17 multiplied by 23 is 391."
+  },
+  "exact-arithmetic/langchain": {
+    "n": 5,
+    "passed": 5,
+    "median_wall_ms": 1791,
+    "median_tokens_in": 264,
+    "median_tokens_out": 30,
+    "median_tool_calls": 1,
+    "last_output_snip": "The result of 17 multiplied by 23 is 391."
+  },
+  "exact-arithmetic/crewai": {
+    "n": 5,
+    "passed": 5,
+    "median_wall_ms": 1635,
+    "median_tokens_in": 3856,
+    "median_tokens_out": 236,
+    "median_tool_calls": 1,
+    "last_output_snip": "391"
+  },
+  "parallel-two-tools/ernest": {
+    "n": 5,
+    "passed": 5,
+    "median_wall_ms": 2513,
+    "median_tokens_in": 757,
+    "median_tokens_out": 94,
+    "median_tool_calls": 2,
+    "last_output_snip": "(1) The result of computing \\( 12 \\times 12 \\) is **144**.\n\n(2) The H1 heading from the page at https://example.com is **\"Example Domain\"**."
+  },
+  "parallel-two-tools/langchain": {
+    "n": 5,
+    "passed": 5,
+    "median_wall_ms": 2314,
+    "median_tokens_in": 511,
+    "median_tokens_out": 91,
+    "median_tool_calls": 2,
+    "last_output_snip": "(1) The result of computing \\(12 \\times 12\\) is **144**.\n\n(2) The H1 heading of the page at https://example.com is **\"Example Domain\"**."
+  },
+  "parallel-two-tools/crewai": {
+    "n": 5,
+    "passed": 5,
+    "median_wall_ms": 2343,
+    "median_tokens_in": 6457,
+    "median_tokens_out": 512,
+    "median_tool_calls": 2,
+    "last_output_snip": "1. The result of 12 * 12 is **144**.\n\n2. The H1 heading of the page is **Example Domain**."
+  },
+  "knowledge-no-tool/ernest": {
+    "n": 5,
+    "passed": 5,
+    "median_wall_ms": 1023,
+    "median_tokens_in": 256,
+    "median_tokens_out": 32,
+    "median_tool_calls": 0,
+    "last_output_snip": "The play 'Hamlet' was written by William Shakespeare. It is one of his most famous tragedies and was likely written around the year 1600."
+  },
+  "knowledge-no-tool/langchain": {
+    "n": 5,
+    "passed": 5,
+    "median_wall_ms": 867,
+    "median_tokens_in": 123,
+    "median_tokens_out": 13,
+    "median_tool_calls": 0,
+    "last_output_snip": "The play 'Hamlet' was written by William Shakespeare. It is one of his most famous tragedies and was likely composed around the year 1600."
+  },
+  "knowledge-no-tool/crewai": {
+    "n": 5,
+    "passed": 5,
+    "median_wall_ms": 879,
+    "median_tokens_in": 8226,
+    "median_tokens_out": 709,
+    "median_tool_calls": 0,
+    "last_output_snip": "The play 'Hamlet' was written by William Shakespeare."
+  }
+}

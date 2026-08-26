@@ -1,0 +1,14 @@
+{
+  "agents": [
+    {
+      "name": "shootout",
+      "provider": "compatible",
+      "model": "openai/gpt-4o-mini",
+      "baseUrl": "https://openrouter.ai/api/v1",
+      "apiKeyEnv": "OPENROUTER_API_KEY",
+      "instructions": "You are a helpful assistant. Use the calculator for math and the fetch tool when asked to read a URL. When no tool applies, answer directly without calling any tool.",
+      "tools": ["calculator", "http_fetch"]
+    }
+  ],
+  "store": { "type": "memory" }
+}
