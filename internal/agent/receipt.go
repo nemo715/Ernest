@@ -181,6 +181,15 @@ func (r *runner) computeReceipt(status core.RunStatus, res *core.RunResult) *cor
 	}
 	rc.CostCents = cost
 	rc.ContextTrimmed = r.contextTrimmed
+	usage := map[string]int{}
+	for _, c := range r.receiptCalls {
+		if !c.Blocked {
+			usage[c.Name]++
+		}
+	}
+	if len(usage) > 0 {
+		rc.ToolUsage = usage
+	}
 	rc.Hash = core.ReceiptHash(*rc)
 	return rc
 }

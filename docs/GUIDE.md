@@ -1039,6 +1039,42 @@ what was trimmed (`contextTrimmed`).
 "receipts": { "contextFit": true, "contextTrimmed": 6 }
 ```
 
+### Time travel: compare model candidates (`ernest models`)
+
+Every agent is one deprecation away from a model swap. `models` re-runs
+your scenario suite against several candidates on the same provider —
+N runs each, medians only (single-run diffs lie) — and adds the column
+no leaderboard has: **guarantee preservation**, straight from receipts.
+
+```
+ernest models --config ernest.json --scenarios scenarios \
+  --models "openai/gpt-4o-mini,meta-llama/llama-3.1-70b-instruct" --runs 3
+
+time travel — 11 scenario(s) × 3 run(s) per model
+openai/gpt-4o-mini                  pass 100%  judge 0.95  ~1340tok  2140ms  guarantees ✓
+meta-llama/llama-3.1-70b-instruct   pass  91%  judge 0.81  ~1490tok  3810ms  guarantees ✓
+   ✗ gaia-l2-web-plus-compute       2/3
+```
+
+Read it as: *"can I downgrade to cheaper and keep every receipt green?"*
+The matrix also names the exact scenario(s) a candidate drops.
+
+### The per-tool budget grid (`toolLimits`)
+
+Least-privilege, quantified. One cell per spendy tool; a tool over its
+per-run call budget is structurally blocked (receipt reason
+`tool_limit`) and usage is attributed per tool in every receipt
+(`toolUsage`):
+
+```json
+{ "name": "researcher",
+  "tools": ["web_search", "calculator"],
+  "toolLimits": { "web_search": { "maxCalls": 3 } } }
+```
+
+The grid composes with `toolsOnly` (what may run) — limits answer
+*how much may run*.
+
 ### Receipt checks on every run
 
 Every terminal run carries a **receipt**: machine-checkable guarantees

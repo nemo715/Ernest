@@ -385,6 +385,21 @@ func (r *runner) executeOne(ctx context.Context, pc storage.PendingToolCall) (co
 		r.receiptCalls = append(r.receiptCalls, core.ReceiptCall{Name: call.Name, Args: call.Arguments, Blocked: true, Reason: "contract_allowlist"})
 		return res, nil
 	}
+	// Per-tool budget grid: a tool over its MaxCalls for this run is
+	// structurally blocked (least-privilege quantified).
+	if limit, gated := r.agent.ToolLimits[call.Name]; gated {
+		used := 0
+		for _, c := range r.receiptCalls {
+			if c.Name == call.Name && !c.Blocked {
+				used++
+			}
+		}
+		if used >= limit {
+			res.Error = fmt.Sprintf("tool %q hit its per-run budget (maxCalls=%d)", call.Name, limit)
+			r.receiptCalls = append(r.receiptCalls, core.ReceiptCall{Name: call.Name, Args: call.Arguments, Blocked: true, Reason: "tool_limit"})
+			return res, nil
+		}
+	}
 	// Guardrail: tools that always require human approval.
 	if pc.ApprovalID == "" && slices.Contains(r.agent.RequireApprovalTools, call.Name) {
 		return res, r.requestApproval(call, "Run tool "+call.Name, string(call.Arguments), map[string]any{"tool": call.Name, "policy": "requireApproval"})

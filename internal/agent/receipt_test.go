@@ -135,3 +135,36 @@ func TestReceiptBudgetViolationRecorded(t *testing.T) {
 	t.Fatalf("budget violation neither failed the run nor appears in receipt: status=%s err=%q rc=%+v",
 		res.Status, res.Error, res.Receipt)
 }
+
+func TestToolLimitGridBlocksOveruse(t *testing.T) {
+	calls := []core.ToolCall{
+		{ID: "w1", Name: "web_search", Arguments: []byte(`{"query":"one"}`)},
+		{ID: "w2", Name: "web_search", Arguments: []byte(`{"query":"two"}`)},
+		{ID: "w3", Name: "web_search", Arguments: []byte(`{"query":"three"}`)},
+	}
+	a := receiptAgent(t, []llm.MockTurn{
+		{ToolCalls: calls[:1], FinishReason: "tool_calls"},
+		{ToolCalls: calls[1:2], FinishReason: "tool_calls"},
+		{ToolCalls: calls[2:], FinishReason: "tool_calls"},
+		{Content: "gave up, answered", FinishReason: "stop"},
+	})
+	a.Tools = []*core.Tool{core.WebSearch}
+	a.ToolLimits = map[string]int{"web_search": 2}
+
+	res, err := a.Chat(context.Background(), "research a lot", RunOptions{SkipMemory: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	blocked := 0
+	for _, c := range res.Receipt.Calls {
+		if c.Name == "web_search" && c.Blocked && c.Reason == "tool_limit" {
+			blocked++
+		}
+	}
+	if blocked != 1 {
+		t.Fatalf("expected exactly 1 over-budget block, got %d (calls=%+v)", blocked, res.Receipt.Calls)
+	}
+	if res.Receipt.ToolUsage["web_search"] != 2 {
+		t.Fatalf("toolUsage attribution = %+v", res.Receipt.ToolUsage)
+	}
+}

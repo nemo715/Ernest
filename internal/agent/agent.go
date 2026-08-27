@@ -56,7 +56,11 @@ type Agent struct {
 	// MaxContextTokens bounds the assembled request (system + history,
 	// ~4 chars/token estimate): oldest turns are trimmed until it fits.
 	// 0 = unbounded. Attested by the receipt's contextFit check.
-	MaxContextTokens     int
+	MaxContextTokens int
+	// ToolLimits is the per-tool budget grid: a tool exceeding its
+	// MaxCalls inside one run is structurally blocked (receipt fact
+	// reason tool_limit). Zero-cost least-privilege for spendy tools.
+	ToolLimits           map[string]int
 	RequireApprovalTools []string // tool names that always pause for HITL
 	RedactPatterns       []string // regexes; matches are replaced in user input
 	RedactReplacement    string   // default "[REDACTED]"

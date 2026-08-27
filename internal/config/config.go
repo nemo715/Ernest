@@ -129,6 +129,10 @@ type AgentConfig struct {
 	// MaxContextTokens bounds the assembled request; oldest turns trim
 	// to fit and the receipt attests the fit (contextFit check).
 	MaxContextTokens int `json:"maxContextTokens,omitempty"`
+	// ToolLimits is the per-tool budget grid: {"web_search":
+	// {"maxCalls": 3}} blocks further calls within one run, recorded in
+	// the receipt (reason tool_limit, attribution toolUsage).
+	ToolLimits map[string]ToolLimit `json:"toolLimits,omitempty"`
 	// ToolSandbox is the base directory for the file/shell tool packs
 	// (file_read/file_write/file_list/shell_exec). Required when those
 	// tools are attached; relative paths resolve against the config
@@ -236,6 +240,11 @@ type APIKey struct {
 	Key  string `json:"key"`            // literal key or env:VAR_NAME
 	User string `json:"user"`           // tenant stamped on runs/sessions
 	Name string `json:"name,omitempty"` // human label (audit/docs)
+}
+
+// ToolLimit is one tool's per-run budget (the grid's cell).
+type ToolLimit struct {
+	MaxCalls int `json:"maxCalls"`
 }
 
 // TeamConfig describes a declarative multi-agent team.
@@ -1087,6 +1096,14 @@ func (c *Config) buildAgent(ac AgentConfig, env func(string) string, store stora
 	}
 	if ac.MaxContextTokens > 0 {
 		ag.MaxContextTokens = ac.MaxContextTokens
+	}
+	if len(ac.ToolLimits) > 0 {
+		ag.ToolLimits = make(map[string]int, len(ac.ToolLimits))
+		for name, lim := range ac.ToolLimits {
+			if lim.MaxCalls > 0 {
+				ag.ToolLimits[name] = lim.MaxCalls
+			}
+		}
 	}
 	if ac.MaxCostCents > 0 {
 		ag.MaxCostCents = ac.MaxCostCents

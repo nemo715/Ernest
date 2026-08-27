@@ -164,8 +164,11 @@ type RunReceipt struct {
 	DurationMS int64           `json:"durationMs,omitempty"`
 	// ContextTrimmed counts messages dropped to fit the context budget
 	// (0 when no budget is set or nothing needed trimming).
-	ContextTrimmed int    `json:"contextTrimmed,omitempty"`
-	Hash           string `json:"hash"` // sha256 over the canonical fields above
+	ContextTrimmed int `json:"contextTrimmed,omitempty"`
+	// ToolUsage is the per-tool executed-call attribution (the budget
+	// grid's counterparty: limits declared, usage attested).
+	ToolUsage map[string]int `json:"toolUsage,omitempty"`
+	Hash      string         `json:"hash"` // sha256 over the canonical fields above
 }
 
 // RunContext is the context assembled for a run: the system prompt the

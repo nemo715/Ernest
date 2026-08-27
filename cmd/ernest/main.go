@@ -63,6 +63,8 @@ func run(args []string) error {
 		return cmdReplay(args[1:])
 	case "verify":
 		return cmdVerify(args[1:])
+	case "models":
+		return cmdModels(args[1:])
 	case "mcp-serve":
 		return cmdMCPServe(args[1:])
 	case "mcp":
@@ -74,7 +76,7 @@ func run(args []string) error {
 		usage()
 		return nil
 	default:
-		return fmt.Errorf("unknown command %q (init|new|run|eval|replay|verify|mcp-serve|mcp|playground|doctor)", args[0])
+		return fmt.Errorf("unknown command %q (init|new|run|eval|replay|verify|models|mcp-serve|mcp|playground|doctor)", args[0])
 	}
 }
 
@@ -1184,6 +1186,123 @@ func cmdVerify(args []string) error {
 	}
 	if !rp.Pass {
 		return fmt.Errorf("%d integrity violation(s)", len(rp.Violations))
+	}
+	return nil
+}
+
+// ---------------------------------------------------------------------------
+// models (time travel)
+// ---------------------------------------------------------------------------
+
+// cmdModels runs the scenario suite against several model candidates
+// (same provider config, swapped model id), N runs each, and reports
+// the aggregate matrix including the receipt-preservation verdict.
+func cmdModels(args []string) error {
+	fs := flag.NewFlagSet("models", flag.ExitOnError)
+	cfgPath := fs.String("config", config.DefaultFile, "path to ernest.json (base agent/provider)")
+	agentName := fs.String("agent", "", "base agent (default: first)")
+	scenarios := fs.String("scenarios", "scenarios", "scenario file or directory")
+	models := fs.String("models", "", "comma-separated model ids to compare (required)")
+	runs := fs.Int("runs", 3, "runs per model (medians over runs; noise-safe)")
+	asJSON := fs.Bool("json", false, "print the full diff as JSON")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *models == "" {
+		return fmt.Errorf("models: --models \"m1,m2\" is required")
+	}
+	modelList := strings.Split(*models, ",")
+	for i := range modelList {
+		modelList[i] = strings.TrimSpace(modelList[i])
+	}
+
+	cfg, err := config.Load(*cfgPath)
+	if err != nil {
+		return err
+	}
+	base := *cfg
+	baseAgentIdx := -1
+	for i := range base.Agents {
+		if *agentName == "" || base.Agents[i].Name == *agentName {
+			baseAgentIdx = i
+			if *agentName == "" {
+				break
+			}
+		}
+	}
+	if baseAgentIdx < 0 {
+		return fmt.Errorf("agent %q not found", *agentName)
+	}
+	baseModel := base.Agents[baseAgentIdx].Model
+	_ = baseModel
+
+	scs, err := eval.LoadScenarios(*scenarios)
+	if err != nil {
+		return fmt.Errorf("scenarios: %w", err)
+	}
+	if len(scs) == 0 {
+		return fmt.Errorf("no scenarios found in %s", *scenarios)
+	}
+
+	ctx := context.Background()
+	candidates := make([]eval.NamedRunner, 0, len(modelList))
+	deferCloses := &struct{ fns []func() }{}
+	defer func() {
+		for _, f := range deferCloses.fns {
+			f()
+		}
+	}()
+	for _, m := range modelList {
+		clone := base
+		clone.Agents = make([]config.AgentConfig, len(base.Agents))
+		copy(clone.Agents, base.Agents)
+		clone.Agents[baseAgentIdx].Model = m
+		rt, berr := clone.Build(nil)
+		if berr != nil {
+			return fmt.Errorf("model %q: %w", m, berr)
+		}
+		deferCloses.fns = append(deferCloses.fns, func() { rt.Close() })
+		ag := pickAgent(rt.Agents, *agentName)
+		if ag == nil {
+			return fmt.Errorf("agent %q missing after build for model %q", *agentName, m)
+		}
+		candidates = append(candidates, eval.NamedRunner{Model: m, Runner: eval.AgentRunner{Agent: ag}})
+	}
+
+	diff, err := eval.CompareModels(ctx, candidates, scs, *runs)
+	if err != nil {
+		return err
+	}
+
+	if *asJSON {
+		data, jerr := json.MarshalIndent(diff, "", "  ")
+		if jerr != nil {
+			return jerr
+		}
+		fmt.Println(string(data))
+		return nil
+	}
+
+	fmt.Printf("time travel — %d scenario(s) × %d run(s) per model\n\n", len(scs), diff.RunsPerModel)
+	for _, m := range diff.Models {
+		g := "guarantees ✓"
+		if m.GuaranteesHeld < 1.0 {
+			g = "GUARANTEE LOSS"
+		}
+		fmt.Printf("%-34s pass %3.0f%%  judge %.2f  ~%dtok  %dms  %s\n",
+			m.Model, m.PassRate*100, m.JudgeMedian, m.TokensMedian, m.DurationMS, g)
+		for _, s := range m.Scenarios {
+			mark := "✓"
+			if s.Passes < s.Runs {
+				mark = "✗"
+			}
+			line := fmt.Sprintf("   %s %-32s %d/%d", mark, s.Name, s.Passes, s.Runs)
+			if s.JudgeMedian > 0 {
+				line += fmt.Sprintf("  judge %.2f", s.JudgeMedian)
+			}
+			fmt.Println(line)
+		}
+		fmt.Println()
 	}
 	return nil
 }
