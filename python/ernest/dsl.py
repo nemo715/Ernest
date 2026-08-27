@@ -87,6 +87,10 @@ class Agent:
     knowledge: Optional[Dict[str, Any]] = None
     semantic_memory: bool = False
     max_iterations: Optional[int] = None
+    # Guarantees surface: toolsOnly structural contract and the
+    # context-budget enforcement (both attested by run receipts).
+    tools_only: Optional[List[str]] = None
+    max_context_tokens: Optional[int] = None
 
     def to_config(self) -> Dict[str, Any]:
         if not self.name:
@@ -124,6 +128,10 @@ class Agent:
             cfg["semanticMemory"] = True
         if self.max_iterations is not None:
             cfg["maxIterations"] = self.max_iterations
+        if self.tools_only:
+            cfg["toolsOnly"] = list(self.tools_only)
+        if self.max_context_tokens is not None:
+            cfg["maxContextTokens"] = self.max_context_tokens
         return cfg
 
 

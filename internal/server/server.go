@@ -49,6 +49,9 @@ type Options struct {
 	// Auth, when set, guards every route except /healthz with API-key
 	// auth and stamps the tenant onto runs + session visibility.
 	Auth *Auth
+	// ReceiptsPath, when set, appends every terminal run's receipt to
+	// this JSONL file (durable proof trail).
+	ReceiptsPath string
 	// Teams are declarative multi-agent teams built from the server's
 	// (audit-wrapped) agents and served at /api/teams. The CLI passes
 	// its config teams here.
@@ -142,6 +145,11 @@ type Server struct {
 	failMu   sync.Mutex
 	failPath string
 	failBuf  map[string]*failRun // runID -> calls/results so far
+
+	// Receipts trail: append-only JSONL of every terminal run's proof
+	// (ReceiptsPath set).
+	receiptsMu   sync.Mutex
+	receiptsPath string
 }
 
 // failRun is the event accumulation for one run, flushed when the run
@@ -198,6 +206,9 @@ func New(opts Options) (*Server, error) {
 	if opts.FailuresPath != "" {
 		s.failPath = opts.FailuresPath
 		s.failBuf = map[string]*failRun{}
+	}
+	if opts.ReceiptsPath != "" {
+		s.receiptsPath = opts.ReceiptsPath
 	}
 	if s.audit == nil {
 		s.audit = audit.New()
@@ -1328,6 +1339,18 @@ func (s *Server) wrapAgent(a *agent.Agent) *agent.Agent {
 			detail["tokens"] = res.Usage
 		}
 		s.audit.Record(kind, name, res.RunID, detail)
+		// Durable receipt trail: every terminal run's proof lands in the
+		// receipts JSONL (SaaS audit mode) — verifiable months later.
+		if s.receiptsPath != "" && res.Receipt != nil {
+			s.receiptsMu.Lock()
+			f, rerr := os.OpenFile(s.receiptsPath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+			if rerr == nil {
+				data, _ := json.Marshal(res.Receipt)
+				_, _ = f.Write(append(data, '\n'))
+				_ = f.Close()
+			}
+			s.receiptsMu.Unlock()
+		}
 	}
 	n.Hooks = h
 	return n

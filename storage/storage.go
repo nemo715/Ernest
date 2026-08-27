@@ -5,10 +5,10 @@ package storage
 import internal "github.com/nemo715/Ernest/internal/storage"
 
 type (
-	SessionStore         = internal.SessionStore
-	InMemoryStore        = internal.InMemoryStore
-	SQLiteStore          = internal.SQLiteStore
-	SessionStoreOption   = internal.SessionStoreOption
+	SessionStore       = internal.SessionStore
+	InMemoryStore      = internal.InMemoryStore
+	SQLiteStore        = internal.SQLiteStore
+	SessionStoreOption = internal.SessionStoreOption
 )
 
 // NewInMemoryStore builds a store that keeps sessions in memory.

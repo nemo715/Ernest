@@ -9,14 +9,14 @@ import (
 )
 
 type (
-	Provider         = internal.Provider
-	MockConfig       = internal.MockConfig
-	MockTurn         = internal.MockTurn
-	MockProvider     = internal.MockProvider
-	ChatRequest      = internal.ChatRequest
-	ChatResponse     = internal.ChatResponse
-	Stream           = internal.Stream
-	StreamChunk      = internal.StreamChunk
+	Provider           = internal.Provider
+	MockConfig         = internal.MockConfig
+	MockTurn           = internal.MockTurn
+	MockProvider       = internal.MockProvider
+	ChatRequest        = internal.ChatRequest
+	ChatResponse       = internal.ChatResponse
+	Stream             = internal.Stream
+	StreamChunk        = internal.StreamChunk
 	OpenAICompatConfig = internal.OpenAICompatConfig
 )
 

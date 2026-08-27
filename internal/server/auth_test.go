@@ -1,14 +1,18 @@
 package server
 
 import (
+	"bytes"
 	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/nemo715/Ernest/internal/agent"
+	"github.com/nemo715/Ernest/internal/core"
 	"github.com/nemo715/Ernest/internal/llm"
 	"github.com/nemo715/Ernest/internal/storage"
 )
@@ -166,5 +170,38 @@ func TestNoAuthKeepsOpenAccess(t *testing.T) {
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 {
 		t.Fatalf("status = %d, want 200 without auth configured", resp.StatusCode)
+	}
+}
+
+func TestReceiptsTrailWritten(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "receipts.jsonl")
+	a := authTestAgent(t)
+	srv, err := New(Options{Agents: []*agent.Agent{a}, Store: a.Store, ReceiptsPath: path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	body := `{"agent":"assistant","input":"hello"}`
+	req, _ := http.NewRequest("POST", ts.URL+"/api/chat", strings.NewReader(body))
+	resp, err := ts.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	resp.Body.Close()
+
+	data, rerr := os.ReadFile(path)
+	if rerr != nil {
+		t.Fatalf("receipts file not written: %v", rerr)
+	}
+	var rc core.RunReceipt
+	if err := json.Unmarshal(bytes.Split(data, []byte("\n"))[0], &rc); err != nil {
+		t.Fatalf("bad receipt json: %v", err)
+	}
+	if rc.Agent != "assistant" || rc.Hash == "" || len(rc.Checks) == 0 {
+		t.Fatalf("receipt incomplete: %+v", rc)
 	}
 }

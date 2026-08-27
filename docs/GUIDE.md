@@ -989,6 +989,11 @@ API key; sessions isolate per tenant:
   it (localStorage).
 - No `auth` block = fully open server; local dev unchanged.
 
+**Durable proof trail** — `"receipts": "receipts.jsonl"` (top level)
+appends every terminal run's guarantee receipt to an append-only JSONL
+file: sha256-stamped, tamper-evident, auditable months later alongside
+`ernest verify --session …`.
+
 ## 13. Guarantees: run receipts, verification & contracts
 
 ### `ernest verify` — machine-checked session integrity

@@ -5,22 +5,22 @@ package core
 import (
 	"context"
 
-	internal "github.com/nemo715/Ernest/internal/core"
 	internalBrowser "github.com/nemo715/Ernest/internal/browser"
+	internal "github.com/nemo715/Ernest/internal/core"
 )
 
 type (
-	Tool             = internal.Tool
-	ToolCall         = internal.ToolCall
-	ToolResult       = internal.ToolResult
-	ToolContext      = internal.ToolContext
-	RunEvent         = internal.RunEvent
-	RunResult        = internal.RunResult
-	RunStatus        = internal.RunStatus
-	RunMetrics       = internal.RunMetrics
-	Usage            = internal.Usage
-	Message          = internal.Message
-	ApprovalRequest  = internal.ApprovalRequest
+	Tool                  = internal.Tool
+	ToolCall              = internal.ToolCall
+	ToolResult            = internal.ToolResult
+	ToolContext           = internal.ToolContext
+	RunEvent              = internal.RunEvent
+	RunResult             = internal.RunResult
+	RunStatus             = internal.RunStatus
+	RunMetrics            = internal.RunMetrics
+	Usage                 = internal.Usage
+	Message               = internal.Message
+	ApprovalRequest       = internal.ApprovalRequest
 	ApprovalRequiredError = internal.ApprovalRequiredError
 )
 
@@ -41,27 +41,27 @@ func MustTool[T any](name, description string, fn func(ctx context.Context, tc *
 var BrowserTool = internalBrowser.Tool
 
 const (
-	EventRunStart           = internal.EventRunStart
-	EventMessageDelta       = internal.EventMessageDelta
-	EventMessageComplete    = internal.EventMessageComplete
-	EventToolCall           = internal.EventToolCall
-	EventToolResult         = internal.EventToolResult
+	EventRunStart         = internal.EventRunStart
+	EventMessageDelta     = internal.EventMessageDelta
+	EventMessageComplete  = internal.EventMessageComplete
+	EventToolCall         = internal.EventToolCall
+	EventToolResult       = internal.EventToolResult
 	EventApprovalRequest  = internal.EventApprovalRequest
 	EventApprovalResolved = internal.EventApprovalResolved
-	EventStepStart          = internal.EventStepStart
-	EventStepEnd            = internal.EventStepEnd
-	EventDelegateStart      = internal.EventDelegateStart
-	EventDelegateEnd        = internal.EventDelegateEnd
-	EventTraceSpan          = internal.EventTraceSpan
-	EventRunMetrics         = internal.EventRunMetrics
-	EventRunComplete        = internal.EventRunComplete
-	EventRunError           = internal.EventRunError
+	EventStepStart        = internal.EventStepStart
+	EventStepEnd          = internal.EventStepEnd
+	EventDelegateStart    = internal.EventDelegateStart
+	EventDelegateEnd      = internal.EventDelegateEnd
+	EventTraceSpan        = internal.EventTraceSpan
+	EventRunMetrics       = internal.EventRunMetrics
+	EventRunComplete      = internal.EventRunComplete
+	EventRunError         = internal.EventRunError
 )
 
 const (
-	RunStatusCompleted       = internal.RunStatusCompleted
-	RunStatusFailed          = internal.RunStatusFailed
-	RunStatusInterrupted     = internal.RunStatusInterrupted
+	RunStatusCompleted        = internal.RunStatusCompleted
+	RunStatusFailed           = internal.RunStatusFailed
+	RunStatusInterrupted      = internal.RunStatusInterrupted
 	RunStatusAwaitingApproval = internal.RunStatusAwaitingApproval
 )
 

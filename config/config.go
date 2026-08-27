@@ -5,10 +5,10 @@ package config
 
 import (
 	"github.com/nemo715/Ernest/agent"
+	internal "github.com/nemo715/Ernest/internal/config"
 	"github.com/nemo715/Ernest/storage"
 	"github.com/nemo715/Ernest/team"
 	"github.com/nemo715/Ernest/workflow"
-	internal "github.com/nemo715/Ernest/internal/config"
 )
 
 type (

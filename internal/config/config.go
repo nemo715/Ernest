@@ -72,6 +72,9 @@ type Config struct {
 	// (Authorization: Bearer / X-API-Key / ?api_key=), and sessions are
 	// isolated per tenant user.
 	Auth AuthConfig `json:"auth,omitempty"`
+	// Receipts, when set, appends every terminal run's guarantee
+	// receipt to this JSONL file (durable proof trail for audits).
+	Receipts string `json:"receipts,omitempty"`
 
 	// Teams are declarative multi-agent teams built at load time and
 	// runnable via `ernest run --team` or POST /api/teams/{name}/run.

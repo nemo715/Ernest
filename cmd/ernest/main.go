@@ -32,7 +32,7 @@ import (
 	"github.com/nemo715/Ernest/internal/team"
 )
 
-const version = "0.2.0"
+const version = "0.2.1"
 
 func main() {
 	if err := run(os.Args[1:]); err != nil {
@@ -1468,6 +1468,9 @@ func cmdPlayground(args []string) error {
 	}
 	if rt.Auth != nil {
 		srvOpts.Auth = server.NewAuth(rt.Auth)
+	}
+	if cfg.Receipts != "" {
+		srvOpts.ReceiptsPath = cfg.Receipts
 	}
 	srv, err := server.New(srvOpts)
 	if err != nil {

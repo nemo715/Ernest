@@ -596,3 +596,18 @@ def test_team_reliability_validation():
     )
     with pytest.raises(ValueError, match="within 0..1"):
         team2.to_config()
+
+
+def test_agent_guarantee_fields_compile():
+    from ernest.dsl import Agent
+
+    a = Agent(
+        name="guaranteed",
+        provider="mock",
+        tools=["calculator", "http_fetch"],
+        tools_only=["calculator"],
+        max_context_tokens=24000,
+    )
+    cfg = a.to_config()
+    assert cfg["toolsOnly"] == ["calculator"]
+    assert cfg["maxContextTokens"] == 24000
