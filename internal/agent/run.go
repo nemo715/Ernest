@@ -41,8 +41,9 @@ type runner struct {
 	// Receipt facts: every tool invocation attempt (executed or policy-
 	// blocked), so the terminal receipt attests what ACTUALLY happened
 	// instead of trusting prompts.
-	receiptCalls  []core.ReceiptCall
-	iterationsMax int
+	receiptCalls   []core.ReceiptCall
+	iterationsMax  int
+	contextTrimmed int
 }
 
 func newRunner(a *Agent, opt RunOptions) (*runner, error) {
@@ -621,6 +622,8 @@ func (r *runner) buildRequest(ctx context.Context) (llm.ChatRequest, error) {
 	}
 	history = sanitizeHistory(history)
 	history = capToolResults(history)
+	history, trimmed := fitContextBudget(history, r.agent.MaxContextTokens)
+	r.contextTrimmed += trimmed
 	messages = append(messages, history...)
 	req := llm.ChatRequest{
 		Model:              r.agent.Provider.Model(),

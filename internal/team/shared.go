@@ -20,6 +20,8 @@ type SharedEntry struct {
 	Writer    string    `json:"writer"` // which agent wrote it
 	WrittenAt time.Time `json:"writtenAt"`
 	Version   int       `json:"version"` // bumped on every overwrite
+	// Links make the blackboard a graph: keys this entry builds on.
+	Links []string `json:"links,omitempty"`
 }
 
 // SharedContext is the team's shared graph of working knowledge: one
@@ -40,7 +42,9 @@ func NewSharedContext() *SharedContext {
 
 // Write upserts a value under key, recording writer and time, and
 // bumping the version when overwriting. Empty keys are rejected.
-func (s *SharedContext) Write(writer, key, content string) (*SharedEntry, error) {
+// Links (optional) declare which existing findings this one builds on,
+// turning the blackboard into a citation graph.
+func (s *SharedContext) Write(writer, key, content string, links ...string) (*SharedEntry, error) {
 	if key == "" {
 		return nil, fmt.Errorf("shared_write: key is required")
 	}
@@ -59,7 +63,26 @@ func (s *SharedContext) Write(writer, key, content string) (*SharedEntry, error)
 	e.Writer = writer
 	e.WrittenAt = time.Now().UTC()
 	e.Version++
+	if len(links) > 0 {
+		e.Links = append([]string(nil), links...)
+	}
 	return e, nil
+}
+
+// Dangling reports every link that points at a key no agent has ever
+// written — machine-checked referential integrity for team memory.
+func (s *SharedContext) Dangling() []string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var out []string
+	for _, k := range s.order {
+		for _, l := range s.entries[k].Links {
+			if _, ok := s.entries[l]; !ok {
+				out = append(out, k+" -> "+l)
+			}
+		}
+	}
+	return out
 }
 
 // Read returns a copy of the entry with its provenance.
@@ -134,8 +157,9 @@ const (
 )
 
 type sharedWriteArgs struct {
-	Key     string `json:"key" jsonschema:"Short stable key for the finding (e.g. 'pricing-2025')"`
-	Content string `json:"content" jsonschema:"The finding itself, written so a sibling can use it without redoing the work"`
+	Key     string   `json:"key" jsonschema:"Short stable key for the finding (e.g. 'pricing-2025')"`
+	Content string   `json:"content" jsonschema:"The finding itself, written so a sibling can use it without redoing the work"`
+	Links   []string `json:"links,omitempty" jsonschema:"Keys this finding builds on (creates verifiable citation links)"`
 }
 
 type sharedReadArgs struct {
@@ -146,12 +170,13 @@ type sharedListArgs struct{}
 
 // sharedTools builds the blackboard tool set bound to one store.
 func sharedTools(sc *SharedContext) []*core.Tool {
-	write := core.MustTool[sharedWriteArgs](ToolSharedWrite, "Publish a finding to the team blackboard under a stable key. Siblings read this instead of duplicating your work.", func(_ context.Context, tc *core.ToolContext, args sharedWriteArgs) (any, error) {
-		e, err := sc.Write(tc.AgentName, args.Key, args.Content)
+	write := core.MustTool[sharedWriteArgs](ToolSharedWrite, "Publish a finding to the team blackboard under a stable key. Siblings read this instead of duplicating your work. Link the keys your finding builds on.", func(_ context.Context, tc *core.ToolContext, args sharedWriteArgs) (any, error) {
+		e, err := sc.Write(tc.AgentName, args.Key, args.Content, args.Links...)
 		if err != nil {
 			return nil, core.NewError(core.KindValidation, err.Error())
 		}
-		return map[string]any{"key": e.Key, "version": e.Version}, nil
+		warns := sc.Dangling()
+		return map[string]any{"key": e.Key, "version": e.Version, "danglingLinks": len(warns)}, nil
 	})
 	read := core.MustTool[sharedReadArgs](ToolSharedRead, "Read one entry from the team blackboard, including its provenance (which agent wrote it, which version).", func(_ context.Context, tc *core.ToolContext, args sharedReadArgs) (any, error) {
 		e, ok := sc.Read(args.Key)
@@ -160,7 +185,7 @@ func sharedTools(sc *SharedContext) []*core.Tool {
 		}
 		return e, nil
 	})
-	list := core.MustTool[sharedListArgs](ToolSharedList, "List every team blackboard entry (keys, writers, versions — not content). Read individual keys that matter.", func(_ context.Context, tc *core.ToolContext, _ sharedListArgs) (any, error) {
+	list := core.MustTool[sharedListArgs](ToolSharedList, "List every team blackboard entry (keys, writers, versions, links — not content). Read individual keys that matter.", func(_ context.Context, tc *core.ToolContext, _ sharedListArgs) (any, error) {
 		entries := sc.List()
 		out := make([]map[string]any, 0, len(entries))
 		for _, e := range entries {
@@ -169,9 +194,15 @@ func sharedTools(sc *SharedContext) []*core.Tool {
 				"writer":    e.Writer,
 				"version":   e.Version,
 				"writtenAt": e.WrittenAt,
+				"links":     e.Links,
 			})
 		}
-		return map[string]any{"count": len(out), "entries": out}, nil
+		dangling := sc.Dangling()
+		resp := map[string]any{"count": len(out), "entries": out}
+		if len(dangling) > 0 {
+			resp["danglingLinks"] = dangling
+		}
+		return resp, nil
 	})
 	return []*core.Tool{write, read, list}
 }

@@ -989,7 +989,52 @@ API key; sessions isolate per tenant:
   it (localStorage).
 - No `auth` block = fully open server; local dev unchanged.
 
-## 13. Guarantees: run receipts & contracts
+## 13. Guarantees: run receipts, verification & contracts
+
+### `ernest verify` — machine-checked session integrity
+
+The durable session is a protocol log; `verify` proves it is coherent —
+no model call, pure facts:
+
+```
+ernest verify --config ernest.json --agent mathy --session sess-1
+
+session sess-1 (4 messages, 1 tool calls, 1 results, 0 blocked)
+  ✓ toolResultsPaired
+  ✓ cacheConsistent
+  ✓ policyConsistent
+  ✓ noSilentLeftovers
+PASS: session integrity pass
+```
+
+| Check | Attests |
+|---|---|
+| `toolResultsPaired` | every assistant tool call has its result message (or sits deliberately in pending approvals) |
+| `cacheConsistent` | every executed result equals the cached execution — **tampering with stored results breaks this** |
+| `policyConsistent` | everything that executed satisfies the agent's *current* policy — silent guard-loosening is flagged |
+| `noSilentLeftovers` | completed sessions carry no unresolved pending calls |
+
+Non-zero exit on any violation → CI-ready. Verified live: edit a cached
+result directly in sqlite, and verify names the exact call id and tool
+that no longer matches.
+
+### Context budget (`maxContextTokens`)
+
+Bounds the assembled request structurally — oldest turns are trimmed in
+whole groups (an assistant-with-calls message never leaves without its
+results; the system prompt is never dropped) until the ~4-chars/token
+estimate fits. The receipt attests the fit (`contextFit`) and counts
+what was trimmed (`contextTrimmed`).
+
+```json
+{ "name": "long-runner", "maxContextTokens": 24000 }
+```
+
+```json
+"receipts": { "contextFit": true, "contextTrimmed": 6 }
+```
+
+### Receipt checks on every run
 
 Every terminal run carries a **receipt**: machine-checkable guarantees
 derived from what actually executed — never from prompts or self-reports.

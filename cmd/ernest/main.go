@@ -61,6 +61,8 @@ func run(args []string) error {
 		return cmdEval(args[1:])
 	case "replay":
 		return cmdReplay(args[1:])
+	case "verify":
+		return cmdVerify(args[1:])
 	case "mcp-serve":
 		return cmdMCPServe(args[1:])
 	case "mcp":
@@ -72,7 +74,7 @@ func run(args []string) error {
 		usage()
 		return nil
 	default:
-		return fmt.Errorf("unknown command %q (init|new|run|eval|replay|mcp-serve|mcp|playground|doctor)", args[0])
+		return fmt.Errorf("unknown command %q (init|new|run|eval|replay|verify|mcp-serve|mcp|playground|doctor)", args[0])
 	}
 }
 
@@ -1114,6 +1116,76 @@ func generatedPath(scenariosPath string) string {
 	}
 	dir := filepath.Dir(scenariosPath)
 	return filepath.Join(dir, "generated.json")
+}
+
+// ---------------------------------------------------------------------------
+// verify
+// ---------------------------------------------------------------------------
+
+// cmdVerify machine-checks a stored session: tool-call pairing, result
+// vs cached-execution consistency (tamper detection), current-policy
+// drift, terminal coherence. Non-zero exit on any violation — CI-ready.
+func cmdVerify(args []string) error {
+	fs := flag.NewFlagSet("verify", flag.ExitOnError)
+	cfgPath := fs.String("config", config.DefaultFile, "path to ernest.json")
+	agentName := fs.String("agent", "", "agent that owns the session (default: first)")
+	sessionID := fs.String("session", "", "session id to verify (required)")
+	asJSON := fs.Bool("json", false, "print the report as JSON")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *sessionID == "" {
+		return fmt.Errorf("verify: --session is required")
+	}
+	cfg, err := config.Load(*cfgPath)
+	if err != nil {
+		return err
+	}
+	rt, err := cfg.Build(nil)
+	if err != nil {
+		return err
+	}
+	defer rt.Close()
+	ag := pickAgent(rt.Agents, *agentName)
+	if ag == nil {
+		return fmt.Errorf("agent %q not found", *agentName)
+	}
+
+	rp, err := ag.VerifySession(context.Background(), *sessionID)
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		data, err := json.MarshalIndent(rp, "", "  ")
+		if err != nil {
+			return err
+		}
+		fmt.Println(string(data))
+	} else {
+		mark := func(ok bool) string {
+			if ok {
+				return "✓"
+			}
+			return "✗"
+		}
+		fmt.Printf("session %s (%d messages, %d tool calls, %d results, %d blocked)\n",
+			rp.SessionID, rp.Facts.Messages, rp.Facts.ToolCalls, rp.Facts.Results, rp.Facts.Blocked)
+		for _, c := range []string{agent.CheckToolResultsPaired, agent.CheckCacheConsistent, agent.CheckPolicyConsistent, agent.CheckNoSilentLeftovers} {
+			fmt.Printf("  %s %s\n", mark(rp.Checks[c]), c)
+		}
+		for _, v := range rp.Violations {
+			fmt.Println("  ✗ violation: " + v)
+		}
+		verdict := "PASS"
+		if !rp.Pass {
+			verdict = "FAIL"
+		}
+		fmt.Printf("%s: session integrity %s\n", verdict, strings.ToLower(verdict))
+	}
+	if !rp.Pass {
+		return fmt.Errorf("%d integrity violation(s)", len(rp.Violations))
+	}
+	return nil
 }
 
 // ---------------------------------------------------------------------------

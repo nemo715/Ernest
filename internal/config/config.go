@@ -123,6 +123,9 @@ type AgentConfig struct {
 	// tool call outside this list is structurally blocked (recorded as
 	// blocked in the run receipt with reason contract_allowlist).
 	ToolsOnly []string `json:"toolsOnly,omitempty"`
+	// MaxContextTokens bounds the assembled request; oldest turns trim
+	// to fit and the receipt attests the fit (contextFit check).
+	MaxContextTokens int `json:"maxContextTokens,omitempty"`
 	// ToolSandbox is the base directory for the file/shell tool packs
 	// (file_read/file_write/file_list/shell_exec). Required when those
 	// tools are attached; relative paths resolve against the config
@@ -1078,6 +1081,9 @@ func (c *Config) buildAgent(ac AgentConfig, env func(string) string, store stora
 	ag.SessionHistory = ac.SessionHistory
 	if len(ac.ToolsOnly) > 0 {
 		ag.ToolsOnly = ac.ToolsOnly
+	}
+	if ac.MaxContextTokens > 0 {
+		ag.MaxContextTokens = ac.MaxContextTokens
 	}
 	if ac.MaxCostCents > 0 {
 		ag.MaxCostCents = ac.MaxCostCents

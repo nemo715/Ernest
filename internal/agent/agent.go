@@ -52,7 +52,11 @@ type Agent struct {
 	// ToolsOnly is the contract allowlist: when set, a tool outside
 	// this list is structurally blocked the same way deny-listed tools
 	// are. Positive-form policy for high-assurance agents.
-	ToolsOnly            []string // when set, ONLY these tools may execute
+	ToolsOnly []string // when set, ONLY these tools may execute
+	// MaxContextTokens bounds the assembled request (system + history,
+	// ~4 chars/token estimate): oldest turns are trimmed until it fits.
+	// 0 = unbounded. Attested by the receipt's contextFit check.
+	MaxContextTokens     int
 	RequireApprovalTools []string // tool names that always pause for HITL
 	RedactPatterns       []string // regexes; matches are replaced in user input
 	RedactReplacement    string   // default "[REDACTED]"

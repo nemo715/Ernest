@@ -143,6 +143,9 @@ const (
 	CheckAllowlistOK  = "allowlistOk"  // only contracted (toolsOnly) tools ran
 	CheckDenyListOK   = "denyListOk"   // denied tools never executed
 	CheckIterationsOK = "iterationsOk" // loop stayed within maxIterations
+	// CheckContextFit attests the assembled context honored the
+	// MaxContextTokens budget (oldest turns trimmed to fit).
+	CheckContextFit = "contextFit"
 )
 
 // RunReceipt is the guarantee block of one run. Checks derive from
@@ -159,7 +162,10 @@ type RunReceipt struct {
 	TokensOut  int             `json:"tokensOut,omitempty"`
 	CostCents  float64         `json:"costCents,omitempty"`
 	DurationMS int64           `json:"durationMs,omitempty"`
-	Hash       string          `json:"hash"` // sha256 over the canonical fields above
+	// ContextTrimmed counts messages dropped to fit the context budget
+	// (0 when no budget is set or nothing needed trimming).
+	ContextTrimmed int    `json:"contextTrimmed,omitempty"`
+	Hash           string `json:"hash"` // sha256 over the canonical fields above
 }
 
 // RunContext is the context assembled for a run: the system prompt the
