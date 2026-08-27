@@ -17,9 +17,9 @@ func init() {
 	}{
 		summary: "RAG agent: knowledge sources + embeddings (OpenRouter), eval-ready",
 		files: map[string]string{
-			"go.mod":        scaffoldMod,
-			"ernest.json":   knowledgeErnestJSON,
-			"docs/guide.md": knowledgeDocGuide,
+			"go.mod":         scaffoldMod,
+			"ernest.json":    knowledgeErnestJSON,
+			"docs/guide.md":  knowledgeDocGuide,
 			"scenarios.json": knowledgeScenarios,
 			".env.example":   knowledgeEnv,
 			"README.md":      knowledgeReadme,

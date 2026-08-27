@@ -512,3 +512,64 @@ func TestBuildTeamSharedContext(t *testing.T) {
 		t.Fatalf("member shared tools = %d, want 3", found)
 	}
 }
+
+func TestValidateAuth(t *testing.T) {
+	cases := []struct {
+		name   string
+		mutate func(*Config)
+		want   string
+	}{
+		{"required without keys", func(c *Config) {
+			c.Auth.Required = true
+		}, "needs at least one auth.apiKeys"},
+		{"empty key", func(c *Config) {
+			c.Auth.APIKeys = []APIKey{{Key: "", User: "u"}}
+		}, "key is required"},
+		{"bad env indirection", func(c *Config) {
+			c.Auth.APIKeys = []APIKey{{Key: "env:", User: "u"}}
+		}, "needs a variable name"},
+		{"missing user", func(c *Config) {
+			c.Auth.APIKeys = []APIKey{{Key: "sk-x", User: ""}}
+		}, "user is required"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c := orchestrationConfig()
+			tc.mutate(c)
+			err := c.Validate()
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("err = %v, want substring %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestBuildResolvesAuthEnvKeys(t *testing.T) {
+	t.Setenv("ERNEST_KEY_ACME", "sk-acme-secret")
+	c := orchestrationConfig()
+	c.Auth = AuthConfig{Required: true, APIKeys: []APIKey{
+		{Key: "env:ERNEST_KEY_ACME", User: "acme"},
+		{Key: "sk-literal", User: "local"},
+	}}
+	rt, err := c.Build(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rt.Close()
+
+	if rt.Auth == nil || rt.Auth["sk-acme-secret"] != "acme" || rt.Auth["sk-literal"] != "local" {
+		t.Fatalf("rt.Auth = %+v", rt.Auth)
+	}
+	// The unresolved indirection must never appear as a key itself.
+	if _, exists := rt.Auth["env:ERNEST_KEY_ACME"]; exists {
+		t.Fatal("env: indirection leaked into resolved keys")
+	}
+}
+
+func TestBuildFailsOnUnsetAuthEnv(t *testing.T) {
+	c := orchestrationConfig()
+	c.Auth = AuthConfig{Required: true, APIKeys: []APIKey{{Key: "env:DEFINITELY_UNSET_VAR_XYZ", User: "u"}}}
+	if _, err := c.Build(nil); err == nil || !strings.Contains(err.Error(), "resolved to empty") {
+		t.Fatalf("err = %v, want empty-resolution error", err)
+	}
+}

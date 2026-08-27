@@ -130,9 +130,23 @@ var catalog = []CatalogEntry{
 	},
 	{
 		Name:        "context7",
-		Description: "Up-to-date library documentation snippets",
+		Description: "Up-to-date library documentation injected into prompts",
 		Transport:   "http",
 		URL:         "https://mcp.context7.com/mcp",
+	},
+	{
+		Name:        "arxiv",
+		Description: "Search and fetch arXiv research papers",
+		Transport:   "stdio",
+		Command:     "uvx",
+		Args:        []string{"arxiv-mcp-server"},
+	},
+	{
+		Name:        "youtube-transcript",
+		Description: "Fetch transcripts of YouTube videos for analysis",
+		Transport:   "stdio",
+		Command:     "uvx",
+		Args:        []string{"mcp-server-youtube-transcript"},
 	},
 }
 

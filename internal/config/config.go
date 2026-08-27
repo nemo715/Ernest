@@ -67,6 +67,12 @@ type Config struct {
 	// `ernest eval --learn` turns into regression scenarios.
 	Failures string `json:"failures,omitempty"`
 
+	// Auth turns the HTTP server into a multi-tenant SaaS-style
+	// deployment: every route except /healthz requires an API key
+	// (Authorization: Bearer / X-API-Key / ?api_key=), and sessions are
+	// isolated per tenant user.
+	Auth AuthConfig `json:"auth,omitempty"`
+
 	// Teams are declarative multi-agent teams built at load time and
 	// runnable via `ernest run --team` or POST /api/teams/{name}/run.
 	Teams []TeamConfig `json:"teams,omitempty"`
@@ -196,8 +202,30 @@ type MCPServerConfig struct {
 
 // StoreConfig picks the session store.
 type StoreConfig struct {
-	Type string `json:"type,omitempty"` // memory (default) | sqlite
-	DSN  string `json:"dsn,omitempty"`  // sqlite file path
+	Type string `json:"type,omitempty"` // memory (default) | sqlite | postgres
+	DSN  string `json:"dsn,omitempty"`  // sqlite file path / postgres DSN
+}
+
+// AuthConfig declares API-key auth. Key values support "env:VAR"
+// indirection so secrets never live in ernest.json itself:
+//
+//	"auth": {
+//	  "required": true,
+//	  "apiKeys": [
+//	    { "key": "env:ERNEST_KEY_ACME", "user": "acme" },
+//	    { "key": "sk-local-dev",        "user": "local" }
+//	  ]
+//	}
+type AuthConfig struct {
+	Required bool     `json:"required,omitempty"`
+	APIKeys  []APIKey `json:"apiKeys,omitempty"`
+}
+
+// APIKey binds one key to one tenant user id.
+type APIKey struct {
+	Key  string `json:"key"`            // literal key or env:VAR_NAME
+	User string `json:"user"`           // tenant stamped on runs/sessions
+	Name string `json:"name,omitempty"` // human label (audit/docs)
 }
 
 // TeamConfig describes a declarative multi-agent team.
@@ -327,6 +355,25 @@ func (c *Config) Validate() error {
 	}
 	if strings.EqualFold(c.Store.Type, "postgres") && strings.TrimSpace(c.Store.DSN) == "" {
 		return fmt.Errorf(`store.type "postgres" requires store.dsn (or ERNEST_STORE_DSN)`)
+	}
+	if (c.Auth.Required || len(c.Auth.APIKeys) > 0) && len(c.Auth.APIKeys) == 0 {
+		return fmt.Errorf("auth.required needs at least one auth.apiKeys entry")
+	}
+	seenKeys := map[string]bool{}
+	for _, k := range c.Auth.APIKeys {
+		if strings.TrimSpace(k.Key) == "" {
+			return fmt.Errorf("auth.apiKeys: key is required")
+		}
+		if strings.HasPrefix(k.Key, "env:") && strings.TrimSpace(strings.TrimPrefix(k.Key, "env:")) == "" {
+			return fmt.Errorf("auth.apiKeys: env: indirection needs a variable name")
+		}
+		if strings.TrimSpace(k.User) == "" {
+			return fmt.Errorf("auth.apiKeys: user is required for key %q", k.Name)
+		}
+		if seenKeys[k.Key] {
+			return fmt.Errorf("auth.apiKeys: duplicate key %q", k.Name)
+		}
+		seenKeys[k.Key] = true
 	}
 	seen := map[string]bool{}
 	for _, a := range c.Agents {
@@ -725,6 +772,10 @@ func (c *Config) validateEmbeddings() error {
 type Runtime struct {
 	Agents []*agent.Agent
 	Store  storage.SessionStore
+	// Auth, when non-nil, maps API keys to tenant user ids (from the
+	// auth block, with env: indirection resolved). Pass to
+	// server.NewAuth to arm the HTTP server.
+	Auth map[string]string
 	// Teams and Workflows are the config-declared orchestrations, keyed
 	// by name (empty maps when the config declares none).
 	Teams     map[string]*team.Team
@@ -761,6 +812,23 @@ func (c *Config) Build(env func(string) string) (*Runtime, error) {
 		rt.Store, err = storage.NewPostgresStore(dsn)
 		if err != nil {
 			return nil, err
+		}
+	}
+
+	// Resolve auth keys at build time so "env:VAR" indirection turns
+	// into the actual secret without touching ernest.json.
+	if len(c.Auth.APIKeys) > 0 {
+		rt.Auth = make(map[string]string, len(c.Auth.APIKeys))
+		for _, k := range c.Auth.APIKeys {
+			val := k.Key
+			if rest, ok := strings.CutPrefix(val, "env:"); ok {
+				val = env(rest)
+			}
+			if val == "" {
+				rt.Close()
+				return nil, fmt.Errorf("auth.apiKeys: key %q resolved to empty (env var unset?)", k.Name)
+			}
+			rt.Auth[val] = k.User
 		}
 	}
 

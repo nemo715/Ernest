@@ -174,10 +174,10 @@ func cmdInit(args []string) error {
 		return err
 	}
 	files := map[string]string{
-		"ernest.json":   scaffoldConfig,
-		".env.example":  scaffoldEnv,
-		"main.go":       scaffoldMain,
-		"go.mod":        scaffoldMod,
+		"ernest.json":  scaffoldConfig,
+		".env.example": scaffoldEnv,
+		"main.go":      scaffoldMain,
+		"go.mod":       scaffoldMod,
 	}
 	for name, content := range files {
 		path := filepath.Join(dir, name)
@@ -208,7 +208,7 @@ var newTemplates = map[string]struct {
 	"agent": {
 		summary: "single agent with tools + memory",
 		files: map[string]string{
-			"go.mod":      scaffoldMod,
+			"go.mod": scaffoldMod,
 			"ernest.json": `{
   "agents": [
     {
@@ -263,7 +263,7 @@ func main() {
 	"team": {
 		summary: "leader agent delegating to specialist members",
 		files: map[string]string{
-			"go.mod":      scaffoldMod,
+			"go.mod": scaffoldMod,
 			"ernest.json": `{
   "agents": [
     {
@@ -367,7 +367,7 @@ func main() {
 	"workflow": {
 		summary: "explicit step DAG with guards, retries and agents",
 		files: map[string]string{
-			"go.mod":      scaffoldMod,
+			"go.mod": scaffoldMod,
 			"ernest.json": `{
   "agents": [
     {
@@ -453,7 +453,7 @@ func main() {
 	"server": {
 		summary: "HTTP API + playground backend (SSE, WS, HITL)",
 		files: map[string]string{
-			"go.mod":      scaffoldMod,
+			"go.mod": scaffoldMod,
 			"ernest.json": `{
   "agents": [
     {
@@ -1357,14 +1357,18 @@ func cmdPlayground(args []string) error {
 	}
 	defer rt.Close()
 
-	srv, err := server.New(server.Options{
+	srvOpts := server.Options{
 		Agents:       rt.Agents,
 		Store:        rt.Store,
 		Static:       *static,
 		FailuresPath: failuresPath,
 		Teams:        teamsToServerSpecs(cfg),
 		Workflows:    workflowsToServerSpecs(cfg),
-	})
+	}
+	if rt.Auth != nil {
+		srvOpts.Auth = server.NewAuth(rt.Auth)
+	}
+	srv, err := server.New(srvOpts)
 	if err != nil {
 		return err
 	}
@@ -1522,16 +1526,61 @@ func (s *stringList) Set(v string) error {
 
 func cmdMCP(args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("mcp: expected a subcommand (list|add)")
+		return fmt.Errorf("mcp: expected a subcommand (list|add|search)")
 	}
 	switch args[0] {
 	case "list":
 		return cmdMCPList(args[1:])
 	case "add":
 		return cmdMCPAdd(args[1:])
+	case "search":
+		return cmdMCPSearch(args[1:])
 	default:
-		return fmt.Errorf("unknown mcp subcommand %q (list|add)", args[0])
+		return fmt.Errorf("unknown mcp subcommand %q (list|add|search)", args[0])
 	}
+}
+
+// cmdMCPSearch queries the official MCP registry live, so any
+// registered server is discoverable beyond the curated catalog.
+func cmdMCPSearch(args []string) error {
+	fs := flag.NewFlagSet("mcp search", flag.ExitOnError)
+	limit := fs.Int("limit", 20, "max results")
+	registry := fs.String("registry", "", "registry base URL (default: the official registry; env ERNEST_MCP_REGISTRY overrides)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	query := strings.Join(fs.Args(), " ")
+	if query == "" {
+		return fmt.Errorf("mcp search: what are you looking for? e.g. ernest mcp search postgres")
+	}
+	if *registry == "" {
+		*registry = os.Getenv("ERNEST_MCP_REGISTRY")
+	}
+	ctx := context.Background()
+	hits, err := mcp.SearchRegistry(ctx, query, *limit, *registry)
+	if err != nil {
+		return err
+	}
+	if len(hits) == 0 {
+		fmt.Printf("no registry results for %q\n", query)
+		return nil
+	}
+	for _, h := range hits {
+		fmt.Printf("  %-32s %s\n", h.Name, firstLine(h.Description))
+		if h.URL != "" {
+			fmt.Printf("    %s\n", h.URL)
+		}
+	}
+	fmt.Printf("\n%d result(s) — wire one in:  ernest mcp add <name-or-command> --attach <agent>\n", len(hits))
+	return nil
+}
+
+func firstLine(s string) string {
+	s = strings.TrimSpace(strings.SplitN(s, "\n", 2)[0])
+	if len(s) > 90 {
+		s = s[:87] + "..."
+	}
+	return s
 }
 
 // cmdMCPList prints the curated catalog; with --config it also marks

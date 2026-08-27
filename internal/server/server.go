@@ -42,10 +42,13 @@ type Options struct {
 	// (exposed at GET /api/audit). A default auditor is used when nil.
 	Audit *audit.Auditor
 	// FailuresPath, when set, appends a FailureRecord (JSONL) for every
-	// failed run — the production feed that `ernest eval --learn` turns
+	// failed run - the production feed that `ernest eval --learn` turns
 	// into regression scenarios. The record carries the user input, the
 	// run error and every tool call/result observed during the run.
 	FailuresPath string
+	// Auth, when set, guards every route except /healthz with API-key
+	// auth and stamps the tenant onto runs + session visibility.
+	Auth *Auth
 	// Teams are declarative multi-agent teams built from the server's
 	// (audit-wrapped) agents and served at /api/teams. The CLI passes
 	// its config teams here.
@@ -112,6 +115,11 @@ type Server struct {
 	audit  *audit.Auditor
 	a2a    *a2a.Server
 	mux    *http.ServeMux
+
+	// Auth, when set, guards every route except /healthz with API-key
+	// authentication and stamps the authenticated tenant onto runs and
+	// session visibility (multi-tenancy). Nil = open server.
+	auth *Auth
 
 	tracesMu sync.Mutex
 	traces   map[string]runTrace // runID -> spans + metrics
@@ -184,6 +192,8 @@ func New(opts Options) (*Server, error) {
 		traces: map[string]runTrace{},
 		a2a:    a2a.NewServer(raw),
 		mux:    http.NewServeMux(),
+
+		auth: opts.Auth,
 	}
 	if opts.FailuresPath != "" {
 		s.failPath = opts.FailuresPath
@@ -426,7 +436,10 @@ func (s *Server) Agent(name string) *agent.Agent {
 
 // Handler returns the HTTP handler.
 func (s *Server) Handler() http.Handler {
-	return s.mux
+	// Returning s (not s.mux) lets ServeHTTP apply API-key auth +
+	// tenant stamping when auth is configured; without auth it is a
+	// transparent pass-through.
+	return s
 }
 
 // Close releases the store.
@@ -580,6 +593,11 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		MaxIterations: req.MaxIterations,
 		SkipMemory:    req.SkipMemory,
 	}
+	// Multi-tenancy: with auth enabled the tenant comes from the API
+	// key, never from the client body.
+	if user, ok := UserIDFrom(r.Context()); ok {
+		opts.UserID = user
+	}
 	ch, err := ag.Stream(r.Context(), req.Input, opts)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
@@ -628,8 +646,14 @@ func (s *Server) handleSessions(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	tenant, authed := UserIDFrom(r.Context())
 	out := make([]sessionInfo, 0, len(sessions))
 	for _, sess := range sessions {
+		// Multi-tenancy: with auth enabled a tenant sees only its own
+		// sessions.
+		if authed && sess.UserID != tenant {
+			continue
+		}
 		out = append(out, sessionInfo{
 			ID:               sess.ID,
 			AgentName:        sess.AgentName,
@@ -649,11 +673,22 @@ func (s *Server) handleSessionGet(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, err.Error())
 		return
 	}
+	if user, ok := UserIDFrom(r.Context()); ok && sess.UserID != user {
+		// Another tenant's session is not discoverable.
+		writeError(w, http.StatusNotFound, "session not found: "+id)
+		return
+	}
 	writeJSON(w, http.StatusOK, sess)
 }
 
 func (s *Server) handleSessionDelete(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
+	if sess, err := s.store.Get(r.Context(), id); err == nil {
+		if user, ok := UserIDFrom(r.Context()); ok && sess.UserID != user {
+			writeError(w, http.StatusNotFound, "session not found: "+id)
+			return
+		}
+	}
 	if err := s.store.Delete(r.Context(), id); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return

@@ -58,6 +58,38 @@ All three complete the task correctly; ernest's advantage is framework overhead 
 streaming path (3.4× faster than langchain, 4.4× than crewai wall-clock). Matches
 the earlier measurements in [RESULTS.md](RESULTS.md) within noise.
 
+## Scenario shootout — ernest vs langchain vs crewai (`shootout.py`)
+
+Four scenarios × N=5 runs × 3 frameworks = **60 live runs**, identical model
+(`openai/gpt-4o-mini` via OpenRouter), identical two tools (calculator +
+fetch), output+tool-call checked externally.
+
+| Scenario | ernest | langchain | crewai |
+|---|---|---|---|
+| fetch-describe | **5/5** · 2029 ms | 5/5 · 2066 ms | 5/5 · 1908 ms |
+| exact-arithmetic | **5/5** · 1952 ms | 5/5 · 1791 ms | 5/5 · 1635 ms |
+| parallel-two-tools | **5/5** · 2513 ms | 5/5 · 2314 ms | 5/5 · 2343 ms |
+| knowledge-no-tool | **5/5** · 1023 ms | 5/5 · 867 ms | 5/5 · 879 ms |
+
+Verdict: on single-agent tasks with a frontier mini-model, **all three
+frameworks are correct and statistically indistinguishable in latency** — the
+model round-trip dominates. Framework choice is decided by what surrounds the
+loop (policy, HITL, durability, evals), not by the loop itself.
+
+### Measurement traps this shootout caught (publishing these is the point)
+
+1. `usage.successful_requests` in crewai counts **LLM calls, not tool calls**
+   — using it as "tool_calls" misclassifies pure-knowledge answers as
+   tool-restraint failures. Fixed by instrumenting the tools themselves.
+2. Wrapping tools with generic `(*args, **kwargs)` functions silently strips
+   the JSON schema crewai derives from signatures → schema says "no
+   arguments" → the model sends `{}` → TypeError retry spirals of 10-26 calls
+   per task, ending in "I cannot access that URL". Looked exactly like a
+   framework reliability bug; was a harness bug. Instrumented wrappers must
+   keep real typed signatures.
+3. Windows consoles (cp1252) make crewai's event bus emit codec errors;
+   harmless here but worth pinning `PYTHONUTF8=1` in CI.
+
 ## Reproduce
 
 ```

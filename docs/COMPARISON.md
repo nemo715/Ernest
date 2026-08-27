@@ -95,13 +95,15 @@ operational surface, and depth of tooling.
 
 ## What ernest still lags (honest)
 
-- **Memory/vector performance and scale** are not benchmarked (marked
-  unmeasured in [TEST.md](../TEST.md)); CrewAI has years of production
-  mileage there.
-- **No SaaS**: observability, multi-tenant orchestration and auth are
-  DIY.
-- **Fewer built-in integrations**: anything beyond the built-ins goes
-  through MCP — which is an escape hatch, not a catalog.
+- **Memory/vector performance**: now measured — see
+  [bench/MEMRESULTS.md](../bench/MEMRESULTS.md) (exact scan to ~10k
+  vectors at ~10ms p50; Qdrant adapter for beyond).
+- **No hosted SaaS control plane** — but the *server* is SaaS-grade:
+  API-key auth with per-tenant session isolation (`auth` block),
+  audit, budgets, risk-tiered approvals.
+- **Fewer built-in integrations**: curated MCP catalog plus
+  **`ernest mcp search`** against the official registry (any registered
+  server, one command away). Still not litellm's model breadth.
 
 ## Bottom line
 

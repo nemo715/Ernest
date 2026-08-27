@@ -63,7 +63,6 @@ func TestEloAsymmetricScores(t *testing.T) {
 	}
 }
 
-
 func TestBuildPairs(t *testing.T) {
 	scs := []Scenario{
 		{Name: "math", Input: "2+2", Judge: &JudgeConfig{Rubric: "exact"}},

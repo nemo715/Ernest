@@ -963,6 +963,32 @@ list resources, read resources, list prompts and fetch a prompt.
       (`GET /api/runs/{id}/trace`)
 - [ ] `ernest eval` scenarios in CI for every agent prompt change
 
+### Auth & multi-tenancy (SaaS mode)
+
+Declare an `auth` block and every route except `/healthz` requires an
+API key; sessions isolate per tenant:
+
+```json
+"auth": {
+  "required": true,
+  "apiKeys": [
+    { "key": "env:ERNEST_KEY_ACME", "user": "acme", "name": "Acme Corp" },
+    { "key": "sk-local-dev",        "user": "local" }
+  ]
+}
+```
+
+- Keys support `"env:VAR"` indirection, resolved at load; an unset var
+  fails the build loudly — secrets never live in ernest.json.
+- Present the key via `Authorization: Bearer …`, `X-API-Key`, or
+  `?api_key=` (WebSocket path).
+- The authenticated tenant **overrides any client-supplied userId**, is
+  stamped on runs/sessions, and can only see its own sessions;
+  cross-tenant reads return 404.
+- The web console prompts once for the key on first 401 and remembers
+  it (localStorage).
+- No `auth` block = fully open server; local dev unchanged.
+
 ## HTTP API reference
 
 | Endpoint | Purpose |

@@ -40,6 +40,29 @@ function isNonJSON404(res: Response): boolean {
   );
 }
 
+// API-key auth (when the server has an "auth" block): the key lives in
+// localStorage and is attached to every request. A 401 once prompts
+// for it instead of failing every page silently.
+const KEY_STORAGE = "ernestApiKey";
+let keyPrompted = false;
+
+function apiKey(): string {
+  try {
+    return typeof window !== "undefined" ? window.localStorage.getItem(KEY_STORAGE) ?? "" : "";
+  } catch {
+    return "";
+  }
+}
+
+export function setApiKey(key: string): void {
+  try {
+    if (key) window.localStorage.setItem(KEY_STORAGE, key);
+    else window.localStorage.removeItem(KEY_STORAGE);
+  } catch {
+    /* storage unavailable */
+  }
+}
+
 async function fetchWithFallback(
   path: string,
   init?: RequestInit,
@@ -49,7 +72,20 @@ async function fetchWithFallback(
   for (let i = 0; i < bases.length; i++) {
     const base = i === 0 ? activeBase : bases[i];
     try {
-      const res = await fetch(`${base}${path}`, { ...init, signal });
+      const headers = new Headers(init?.headers);
+      const key = apiKey();
+      if (key) headers.set("X-API-Key", key);
+      const res = await fetch(`${base}${path}`, { ...init, headers, signal });
+      if (res.status === 401 && !key && !keyPrompted && typeof window !== "undefined") {
+        // Auth-gated server: ask once, store, and let callers retry.
+        keyPrompted = true;
+        const entered = window.prompt("This ernest server requires an API key:");
+        if (entered) {
+          setApiKey(entered);
+          keyPrompted = false;
+          return fetchWithFallback(path, init, signal);
+        }
+      }
       if (isNonJSON404(res) && i < bases.length - 1) {
         // Not the ernest API — try the next base.
         activeBase = bases[i + 1];
@@ -281,7 +317,7 @@ export class ErnestWS {
   async connect(): Promise<boolean> {
     for (const base of bases) {
       if (this.closed) return false;
-      const url = base.replace(/^http/, "ws") + "/ws/chat";
+      const url = base.replace(/^http/, "ws") + "/ws/chat" + (apiKey() ? `?api_key=${encodeURIComponent(apiKey())}` : "");
       const ws = new WebSocket(url);
       this.ws = ws;
       this.onStatus?.("connecting");
