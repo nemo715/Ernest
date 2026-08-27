@@ -183,6 +183,7 @@ type runTrace struct {
 	Agent     string           `json:"agent,omitempty"`
 	StartedAt time.Time        `json:"startedAt,omitempty"`
 	Context   *core.RunContext `json:"context,omitempty"` // what the model saw
+	Receipt   *core.RunReceipt `json:"receipt,omitempty"` // terminal guarantees
 }
 
 // New builds a server. Agent names must be unique.
@@ -858,6 +859,9 @@ func (s *Server) capture(ev core.RunEvent) {
 	if ev.Result != nil && ev.Result.Context != nil {
 		s.recordContext(ev.RunID, ev.Result.Context)
 	}
+	if ev.Result != nil && ev.Result.Receipt != nil {
+		s.recordReceipt(ev.RunID, ev.Result.Receipt)
+	}
 	s.captureFailure(ev)
 }
 
@@ -1001,6 +1005,30 @@ func (s *Server) recordContext(runID string, c *core.RunContext) {
 	s.traces[runID] = t
 }
 
+// recordReceipt stores the terminal run's guarantee block in the trace
+// (surfaced at /api/runs/{id}/trace and on the runs list).
+func (s *Server) recordReceipt(runID string, rc *core.RunReceipt) {
+	s.tracesMu.Lock()
+	defer s.tracesMu.Unlock()
+	t := s.traces[runID]
+	t.Receipt = rc
+	s.traces[runID] = t
+}
+
+// guaranteed collapses a receipt to the runs-list badge value.
+func guaranteed(rc *core.RunReceipt) *bool {
+	if rc == nil {
+		return nil
+	}
+	held := true
+	for _, ok := range rc.Checks {
+		if !ok {
+			held = false
+		}
+	}
+	return &held
+}
+
 // handleRunTrace returns the stored spans + metrics of one run.
 func (s *Server) handleRunTrace(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
@@ -1011,7 +1039,7 @@ func (s *Server) handleRunTrace(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "unknown run "+id)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"runId": id, "spans": t.Spans, "metrics": t.Metrics, "source": t.Source, "agent": t.Agent, "startedAt": t.StartedAt, "context": t.Context, "feedback": s.listFeedback(r.Context(), id)})
+	writeJSON(w, http.StatusOK, map[string]any{"runId": id, "spans": t.Spans, "metrics": t.Metrics, "source": t.Source, "agent": t.Agent, "startedAt": t.StartedAt, "context": t.Context, "receipt": t.Receipt, "feedback": s.listFeedback(r.Context(), id)})
 }
 
 // handleRuns lists all traced runs, newest first (for the console).
@@ -1026,6 +1054,9 @@ type runSummary struct {
 	// FeedbackCount and Rating summarize human feedback (0 = none).
 	FeedbackCount int `json:"feedbackCount,omitempty"`
 	Rating        int `json:"rating,omitempty"` // latest rating 1..5
+	// Guaranteed: true when the run's receipt held every check
+	// (false = at least one guarantee violated; absent = no receipt).
+	Guaranteed *bool `json:"guaranteed,omitempty"`
 }
 
 func (s *Server) handleRuns(w http.ResponseWriter, r *http.Request) {
@@ -1046,6 +1077,7 @@ func (s *Server) handleRuns(w http.ResponseWriter, r *http.Request) {
 			DurationMS: durationMS,
 			Source:     t.Source,
 			SpanCount:  len(t.Spans),
+			Guaranteed: guaranteed(t.Receipt),
 		})
 	}
 	s.tracesMu.Unlock()

@@ -17,8 +17,9 @@ export function RunTable({ runs }: { runs: RunSummary[] }) {
             <th>Agent</th>
             <th>Status</th>
             <th>Feedback</th>
-            <th className="num">Spans</th>
-            <th className="num">Duration</th>
+<th className="num">Spans</th>
+<th>Receipt</th>
+<th className="num">Duration</th>
             <th>Source</th>
             <th>Started</th>
           </tr>
@@ -45,6 +46,15 @@ export function RunTable({ runs }: { runs: RunSummary[] }) {
                 )}
               </td>
               <td className="num">{r.spanCount}</td>
+              <td>
+                {r.guaranteed === true ? (
+                  <Badge tone="ok" dot>guaranteed</Badge>
+                ) : r.guaranteed === false ? (
+                  <Badge tone="danger" dot>violation</Badge>
+                ) : (
+                  <span className="faint">—</span>
+                )}
+              </td>
               <td className="num">{r.durationMs ? `${r.durationMs}ms` : "—"}</td>
               <td>
                 <Badge tone={r.source === "ingested" ? "accent" : "muted"}>

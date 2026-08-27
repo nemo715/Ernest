@@ -186,6 +186,7 @@ export default function RunDetailPage() {
           tabs={[
             { id: "trace", label: "Trace" },
             { id: "context", label: "Context" },
+            { id: "receipt", label: "Receipt" },
             { id: "json", label: "JSON" },
           ]}
           active={tab}
@@ -265,6 +266,8 @@ export default function RunDetailPage() {
           )}
 
           {tab === "context" && <ContextPanel context={trace.context} />}
+
+          {tab === "receipt" && <ReceiptPanel receipt={trace.receipt} />}
 
           {tab === "json" && <CodeBlock value={trace} />}
         </div>
@@ -447,4 +450,74 @@ function buildWaterfall(spans: TraceSpan[]) {
   }
   if (!isFinite(min)) min = 0;
   return { sorted, depthOf, min, total: Math.max(max - min, 1) };
+}
+
+// ---------------------------------------------------------------------------
+// Receipt — the run's machine-checked guarantees
+// ---------------------------------------------------------------------------
+
+function ReceiptPanel({ receipt }: { receipt?: RunTrace["receipt"] }) {
+  if (!receipt) {
+    return (
+      <div className="faint small" style={{ padding: "8px 0" }}>
+        No receipt captured for this run. Receipts attach to runs executed by this runtime
+        (v0.2.1+); ingested traces from other frameworks do not carry one.
+      </div>
+    );
+  }
+  const checks = Object.entries(receipt.checks ?? {});
+  const held = checks.every(([, ok]) => ok);
+  return (
+    <div style={{ padding: "4px 0" }}>
+      <div className="row wrap" style={{ marginBottom: 10 }}>
+        {held ? (
+          <Badge tone="ok" dot>all guarantees held</Badge>
+        ) : (
+          <Badge tone="danger" dot>guarantee violation</Badge>
+        )}
+        <span className="mono small">{receipt.hash.slice(0, 19)}…</span>
+      </div>
+
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(190px, 1fr))", gap: 8 }}>
+        {checks.map(([name, ok]) => (
+          <div key={name} className={`badge ${ok ? "ok" : "danger"}`} style={{ justifyContent: "flex-start" }}>
+            {ok ? "✓" : "✗"} {name}
+          </div>
+        ))}
+      </div>
+
+      {(receipt.violations?.length ?? 0) > 0 && (
+        <div style={{ marginTop: 10 }}>
+          {receipt.violations!.map((v, i) => (
+            <div key={i} className="notice danger" style={{ marginBottom: 6 }}>{v}</div>
+          ))}
+        </div>
+      )}
+
+      {(receipt.toolUsage || receipt.contextTrimmed || receipt.tokensIn) && (
+        <div className="faint small" style={{ marginTop: 12 }}>
+          {receipt.toolUsage && Object.keys(receipt.toolUsage).length > 0 && (
+            <div>tool usage: {Object.entries(receipt.toolUsage).map(([t, n]) => `${t}×${n}`).join(" · ")}</div>
+          )}
+          {receipt.contextTrimmed ? <div>context trimmed: {receipt.contextTrimmed} messages</div> : null}
+          {(receipt.tokensIn || receipt.tokensOut) && (
+            <div>tokens {receipt.tokensIn ?? 0}+{receipt.tokensOut ?? 0}</div>
+          )}
+        </div>
+      )}
+
+      {receipt.calls && receipt.calls.length > 0 && (
+        <div style={{ marginTop: 14 }}>
+          <div className="faint small" style={{ marginBottom: 6 }}>Recorded tool-call facts</div>
+          {receipt.calls.map((c, i) => (
+            <div key={i} className="mono small" style={{ marginBottom: 4 }}>
+              {c.blocked ? <span style={{ color: "var(--danger)" }}>blocked</span> : <span style={{ color: "var(--ok)" }}>ran</span>}
+              {" "}{c.name}
+              {c.reason ? <span className="faint"> · {c.reason}</span> : null}
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
 }

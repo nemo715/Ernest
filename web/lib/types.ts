@@ -234,6 +234,8 @@ export interface RunSummary {
   feedbackCount?: number;
   /** Latest rating 1..5. */
   rating?: number;
+  /** Receipt badge: true = every guarantee check held; false = violation; absent = no receipt. */
+  guaranteed?: boolean;
 }
 
 /** One human rating/comment on a run (collaboration layer). */
@@ -242,6 +244,22 @@ export interface RunFeedback {
   rating: number; // 1..5
   comment?: string;
   createdAt: string;
+}
+
+export interface RunReceipt {
+  runId: string;
+  agent: string;
+  status: string;
+  checks: Record<string, boolean>;
+  violations?: string[];
+  calls?: { name: string; args?: unknown; blocked?: boolean; reason?: string }[];
+  tokensIn?: number;
+  tokensOut?: number;
+  costCents?: number;
+  durationMs?: number;
+  contextTrimmed?: number;
+  toolUsage?: Record<string, number>;
+  hash: string;
 }
 
 export interface RunTrace {
@@ -253,6 +271,7 @@ export interface RunTrace {
   startedAt?: string;
   context?: RunContext;
   feedback?: RunFeedback[];
+  receipt?: RunReceipt;
 }
 
 export interface FailureRecord {
