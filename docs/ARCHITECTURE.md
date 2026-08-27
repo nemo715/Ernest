@@ -69,7 +69,7 @@ Event fields (all optional; the payload's `type` tells you what is set):
 | `step` | Step info (workflow) |
 | `span` | `trace.span`: name, duration ms, token usage |
 | `metrics` | `run.metrics`: iterations, cost, tokens |
-| `result` | Final `RunResult` on `run.complete` |
+| `result` | Final `RunResult` on `run.complete` — includes the **receipt**: guarantee checks + tool-call facts bound to a sha256 (`internal/agent/receipt.go`) |
 | `error` | Failure detail on `run.error` |
 | `data` | Nested payload — e.g. a member agent's full event stream inside `delegate.start/end` |
 

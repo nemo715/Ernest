@@ -76,6 +76,8 @@ type Result struct {
 	CostCents float64          `json:"costCents,omitempty"`
 	ToolCalls int              `json:"toolCalls"`
 	Context   *core.RunContext `json:"context,omitempty"` // assembled system prompt + knowledge
+	// Receipt is the run's guarantee block, passed through for CI audit.
+	Receipt *core.RunReceipt `json:"receipt,omitempty"`
 	// Judge scoring, when the scenario has a judge configured.
 	JudgeScore   float64 `json:"judgeScore,omitempty"`
 	JudgeVerdict string  `json:"judgeVerdict,omitempty"` // pass | fail
@@ -127,6 +129,7 @@ type Outcome struct {
 	CostCents   float64
 	DurationMS  int64
 	Context     *core.RunContext // assembled context, when the run reports it
+	Receipt     *core.RunReceipt // guarantees observed during the run
 }
 
 // AgentRunner runs scenarios in-process against an agent.
@@ -170,6 +173,7 @@ func (r AgentRunner) RunScenario(ctx context.Context, input string) (*Outcome, e
 	o.Error = res.Error
 	o.Usage = res.Usage
 	o.Context = res.Context
+	o.Receipt = res.Receipt
 	o.DurationMS = time.Since(start).Milliseconds()
 	if o.DurationMS == 0 {
 		o.DurationMS = res.DurationMS
@@ -204,6 +208,7 @@ func Run(ctx context.Context, r Runner, sc Scenario) (*Result, error) {
 	}
 	res.CostCents = outcome.CostCents
 	res.Context = outcome.Context
+	res.Receipt = outcome.Receipt
 	fail := func(format string, args ...any) {
 		res.Failures = append(res.Failures, fmt.Sprintf(format, args...))
 	}

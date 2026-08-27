@@ -45,13 +45,17 @@ type Agent struct {
 	Hooks          Hooks
 
 	// Guardrails (M3): budget, policy and redaction limits.
-	MaxTotalTokens       int         // hard cap on summed input+output tokens per run (0 = off)
-	MaxCostCents         float64     // hard cap on estimated spend per run (0 = off)
-	Cost                 *CostConfig // token prices for the cost estimate
-	DenyTools            []string    // tool names the agent may never call
-	RequireApprovalTools []string    // tool names that always pause for HITL
-	RedactPatterns       []string    // regexes; matches are replaced in user input
-	RedactReplacement    string      // default "[REDACTED]"
+	MaxTotalTokens int         // hard cap on summed input+output tokens per run (0 = off)
+	MaxCostCents   float64     // hard cap on estimated spend per run (0 = off)
+	Cost           *CostConfig // token prices for the cost estimate
+	DenyTools      []string    // tool names the agent may never call
+	// ToolsOnly is the contract allowlist: when set, a tool outside
+	// this list is structurally blocked the same way deny-listed tools
+	// are. Positive-form policy for high-assurance agents.
+	ToolsOnly            []string // when set, ONLY these tools may execute
+	RequireApprovalTools []string // tool names that always pause for HITL
+	RedactPatterns       []string // regexes; matches are replaced in user input
+	RedactReplacement    string   // default "[REDACTED]"
 	// ToolSandbox is the agent's configured sandbox base directory for
 	// the file/shell tool packs (empty means those tools refuse to run).
 	ToolSandbox string

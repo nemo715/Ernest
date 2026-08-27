@@ -740,10 +740,39 @@ func printResult(res *core.RunResult, asJSON bool) error {
 		fmt.Printf("[%s] ", res.Status)
 	}
 	fmt.Println(res.Output)
+	// Receipt line: the run's guarantees, verifiable from the hash.
+	if res.Receipt != nil {
+		mark := func(ok bool, name string) string {
+			if ok {
+				return "✓" + name
+			}
+			return "✗" + name
+		}
+		line := fmt.Sprintf("receipt %s [%s %s %s %s %s]",
+			shortHash(res.Receipt.Hash),
+			mark(res.Receipt.Checks[core.CheckBudgetHeld], "budget"),
+			mark(res.Receipt.Checks[core.CheckApprovalsOK], "approvals"),
+			mark(res.Receipt.Checks[core.CheckSandboxed], "sandbox"),
+			mark(res.Receipt.Checks[core.CheckAllowlistOK], "contract"),
+			mark(res.Receipt.Checks[core.CheckIterationsOK], "iterations"))
+		fmt.Println(line)
+		for _, v := range res.Receipt.Violations {
+			fmt.Println("  ✗ violation: " + v)
+		}
+	}
 	if res.Error != "" {
 		return fmt.Errorf("%s", res.Error)
 	}
 	return nil
+}
+
+// shortHash renders "sha256:<64 hex>" as 12 readable hex chars.
+func shortHash(h string) string {
+	s := strings.TrimPrefix(h, "sha256:")
+	if len(s) > 12 {
+		s = s[:12]
+	}
+	return s
 }
 
 func pickAgent(agents []*agent.Agent, name string) *agent.Agent {

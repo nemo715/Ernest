@@ -573,3 +573,18 @@ func TestBuildFailsOnUnsetAuthEnv(t *testing.T) {
 		t.Fatalf("err = %v, want empty-resolution error", err)
 	}
 }
+
+func TestBuildAgentToolsOnly(t *testing.T) {
+	c := orchestrationConfig()
+	c.Agents[0].ToolsOnly = []string{"calculator"}
+	rt, err := c.Build(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rt.Close()
+
+	ag := agentNamed(rt, "lead")
+	if len(ag.ToolsOnly) != 1 || ag.ToolsOnly[0] != "calculator" {
+		t.Fatalf("toolsOnly not wired: %v", ag.ToolsOnly)
+	}
+}

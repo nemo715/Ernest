@@ -116,6 +116,50 @@ type RunResult struct {
 	DurationMS int64             `json:"durationMs"`
 	Context    *RunContext       `json:"context,omitempty"` // what the model actually saw
 	Metadata   map[string]any    `json:"metadata,omitempty"`
+	// Receipt is the proof-carrying summary attached to every terminal
+	// run: machine-checkable guarantees (budget, approvals, sandbox,
+	// allowlist) bound to a content hash. Empty when the run has no
+	// facts to attest (never started).
+	Receipt *RunReceipt `json:"receipt,omitempty"`
+}
+
+// ReceiptCall records one tool invocation attempt as a receipt fact:
+// what was called and whether it executed or was blocked by policy
+// (deny-list, contract allowlist, missing approval).
+type ReceiptCall struct {
+	Name       string          `json:"name"`
+	Args       json.RawMessage `json:"args,omitempty"`
+	Blocked    bool            `json:"blocked,omitempty"`
+	Reason     string          `json:"reason,omitempty"`
+	ApprovalID string          `json:"approvalId,omitempty"`
+}
+
+// Check names used in RunReceipt.Checks. All are expected true; a
+// false value is a policy violation observed during the run.
+const (
+	CheckBudgetHeld   = "budgetHeld"   // spend/token caps were respected
+	CheckApprovalsOK  = "approvalsOk"  // gated tools ran only with recorded decisions
+	CheckSandboxed    = "sandboxed"    // file/shell access stayed inside the sandbox
+	CheckAllowlistOK  = "allowlistOk"  // only contracted (toolsOnly) tools ran
+	CheckDenyListOK   = "denyListOk"   // denied tools never executed
+	CheckIterationsOK = "iterationsOk" // loop stayed within maxIterations
+)
+
+// RunReceipt is the guarantee block of one run. Checks derive from
+// facts collected while the run executed (not from prompts), and Hash
+// binds them to the run identity so logs cannot be silently edited.
+type RunReceipt struct {
+	RunID      string          `json:"runId"`
+	Agent      string          `json:"agent"`
+	Status     RunStatus       `json:"status"`
+	Checks     map[string]bool `json:"checks"`
+	Violations []string        `json:"violations,omitempty"`
+	Calls      []ReceiptCall   `json:"calls,omitempty"`
+	TokensIn   int             `json:"tokensIn,omitempty"`
+	TokensOut  int             `json:"tokensOut,omitempty"`
+	CostCents  float64         `json:"costCents,omitempty"`
+	DurationMS int64           `json:"durationMs,omitempty"`
+	Hash       string          `json:"hash"` // sha256 over the canonical fields above
 }
 
 // RunContext is the context assembled for a run: the system prompt the

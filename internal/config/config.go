@@ -119,6 +119,10 @@ type AgentConfig struct {
 	// Redact holds regex patterns replaced in user input before it
 	// enters history or the model (PII guardrail).
 	Redact []string `json:"redact,omitempty"`
+	// ToolsOnly is the agent's execution contract: when present, any
+	// tool call outside this list is structurally blocked (recorded as
+	// blocked in the run receipt with reason contract_allowlist).
+	ToolsOnly []string `json:"toolsOnly,omitempty"`
 	// ToolSandbox is the base directory for the file/shell tool packs
 	// (file_read/file_write/file_list/shell_exec). Required when those
 	// tools are attached; relative paths resolve against the config
@@ -1072,6 +1076,9 @@ func (c *Config) buildAgent(ac AgentConfig, env func(string) string, store stora
 	ag.ToolSandbox = c.resolveSandbox(ac.ToolSandbox)
 	ag.RequireApprovalTools = approvalTools(ac)
 	ag.SessionHistory = ac.SessionHistory
+	if len(ac.ToolsOnly) > 0 {
+		ag.ToolsOnly = ac.ToolsOnly
+	}
 	if ac.MaxCostCents > 0 {
 		ag.MaxCostCents = ac.MaxCostCents
 	}

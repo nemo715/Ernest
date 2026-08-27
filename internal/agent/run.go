@@ -37,6 +37,12 @@ type runner struct {
 	callCounts  map[string]int   // identical tool-call signature -> count (runaway detection)
 	spans       []core.TraceSpan // closed spans, in order (trace.span events)
 	lastContext *core.RunContext // context of the most recent provider request
+
+	// Receipt facts: every tool invocation attempt (executed or policy-
+	// blocked), so the terminal receipt attests what ACTUALLY happened
+	// instead of trusting prompts.
+	receiptCalls  []core.ReceiptCall
+	iterationsMax int
 }
 
 func newRunner(a *Agent, opt RunOptions) (*runner, error) {
@@ -355,16 +361,27 @@ func (r *runner) executeOne(ctx context.Context, pc storage.PendingToolCall) (co
 	if approved, exists := r.approvals[pc.ApprovalID]; exists && !approved {
 		res.Error = "tool call rejected by human"
 		res.ApprovalRequired = true
+		r.receiptCalls = append(r.receiptCalls, core.ReceiptCall{Name: call.Name, Args: call.Arguments, Blocked: true, Reason: "rejected_by_human"})
 		return res, nil
 	}
 	tool, ok := r.tools()[call.Name]
 	if !ok {
 		res.Error = fmt.Sprintf("tool %q not found", call.Name)
+		r.receiptCalls = append(r.receiptCalls, core.ReceiptCall{Name: call.Name, Args: call.Arguments, Blocked: true, Reason: "not_found"})
 		return res, nil
 	}
 	// Guardrail: denied tools never execute (checked on resume too).
 	if slices.Contains(r.agent.DenyTools, call.Name) {
 		res.Error = fmt.Sprintf("tool %q is denied by agent policy", call.Name)
+		r.receiptCalls = append(r.receiptCalls, core.ReceiptCall{Name: call.Name, Args: call.Arguments, Blocked: true, Reason: "deny_list"})
+		return res, nil
+	}
+	// Contract allowlist: with ToolsOnly set, nothing outside the list
+	// executes — same structural guarantee as the deny-list, positive
+	// form.
+	if len(r.agent.ToolsOnly) > 0 && !slices.Contains(r.agent.ToolsOnly, call.Name) {
+		res.Error = fmt.Sprintf("tool %q is outside this agent's contract (toolsOnly)", call.Name)
+		r.receiptCalls = append(r.receiptCalls, core.ReceiptCall{Name: call.Name, Args: call.Arguments, Blocked: true, Reason: "contract_allowlist"})
 		return res, nil
 	}
 	// Guardrail: tools that always require human approval.
@@ -383,6 +400,14 @@ func (r *runner) executeOne(ctx context.Context, pc storage.PendingToolCall) (co
 		tc.Approval = map[string]bool{pc.ApprovalID: r.approvals[pc.ApprovalID]}
 	}
 	tc.Emit = r.emit
+	r.receiptCalls = append(r.receiptCalls, core.ReceiptCall{Name: call.Name, Args: call.Arguments, ApprovalID: pc.ApprovalID})
+	if i := len(r.receiptCalls) - 1; r.agent.ToolSandbox == "" && isSandboxTool(call.Name) {
+		// No sandbox configured but a sandbox tool executed? The
+		// toolpacks refuse that; if this ever changes, the receipt
+		// must say sandboxed=false rather than attest a lie.
+		r.receiptCalls[i].Blocked = true
+		r.receiptCalls[i].Reason = "no_sandbox"
+	}
 	spanStart := time.Now()
 	span := core.TraceSpan{ID: newID("sp"), RunID: r.runID, Name: "tool:" + call.Name, Kind: "tool", StartedAt: spanStart, Status: "ok", Input: call.Arguments}
 	result, err := tool.Run(ctx, tc, call.Arguments)
@@ -831,6 +856,7 @@ func (r *runner) buildResult(status core.RunStatus, out string, err error) *core
 	if err != nil {
 		res.Error = err.Error()
 	}
+	res.Receipt = r.computeReceipt(status, res)
 	r.emitEvent(core.RunEvent{Type: core.EventRunMetrics, RunID: r.runID, Agent: r.agent.Name, Metrics: &core.RunMetrics{
 		Iterations: r.iterations,
 		Tokens:     r.usage,

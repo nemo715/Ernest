@@ -989,6 +989,58 @@ API key; sessions isolate per tenant:
   it (localStorage).
 - No `auth` block = fully open server; local dev unchanged.
 
+## 13. Guarantees: run receipts & contracts
+
+Every terminal run carries a **receipt**: machine-checkable guarantees
+derived from what actually executed — never from prompts or self-reports.
+
+```
+The result of ( 17 x 23 ) is 391.
+receipt 9200becdb069 [✓budget ✓approvals ✓sandbox ✓contract ✓iterations]
+```
+
+| Check | Attests |
+|---|---|
+| `budgetHeld` | token/cost caps were respected during the whole run |
+| `approvalsOk` | every gated tool ran only with a recorded human decision |
+| `sandboxed` | file/shell access stayed inside the configured sandbox |
+| `contract` | with `toolsOnly` set, nothing outside the list executed |
+| `denyListOk` | denied tools never executed |
+| `iterationsOk` | loop stayed within maxIterations |
+
+Blocked attempts are recorded as facts (`blocked: true`,
+`reason: contract_allowlist | deny_list | rejected_by_human | …`), so an
+audit can see both enforcement *and* attempted policy violations.
+
+The receipt is bound to a **sha256 over its canonical content**
+(`receipt.hash`) — logs cannot be quietly edited: any change to checks,
+calls, tokens or cost changes the hash. In `--json` mode the full
+receipt (facts + checks + hash) rides on the result; in evals it lands
+on every scenario `Result`.
+
+### Contracts (`toolsOnly`)
+
+Positive-form policy for high-assurance agents:
+
+```json
+{ "name": "calc-only",
+  "tools": ["calculator", "http_fetch", "file_write"],
+  "toolsOnly": ["calculator"] }
+```
+
+Schemas of non-contracted tools stay visible (the model can try), but
+their execution is structurally blocked the same way deny-listed tools
+are — and the attempt is written into the receipt. Combine with
+`maxCostCents`, `redact` and approval policies for complete per-agent
+guarantees:
+
+```json
+"toolPolicy": { "autoApprove": [] },
+"toolsOnly": ["calculator"],
+"maxCostCents": 0.5,
+"redact": ["\\b\\d{3}-\\d{2}-\\d{4}\\b"]
+```
+
 ## HTTP API reference
 
 | Endpoint | Purpose |
