@@ -7,7 +7,8 @@
 //   - stream:     agent streaming turn, consuming all events
 //
 // Run: go run ./bench            (mock overhead, no network)
-//      go run ./bench -real      (real model via OpenRouter, needs OPENROUTER_API_KEY)
+//
+//	go run ./bench -real      (real model via OpenRouter, needs OPENROUTER_API_KEY)
 package main
 
 import (

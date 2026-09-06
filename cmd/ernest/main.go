@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -89,6 +90,8 @@ Usage:
   ernest run [flags]         run an agent from ernest.json
   ernest eval [flags]        run scenario evals against an agent
   ernest replay [flags]      replay the eval suite against a live server (nightly drift)
+  ernest verify [flags]      machine-check a stored session's integrity
+  ernest models [flags]      run the eval suite against several models (time travel)
   ernest mcp-serve [flags]   expose agents as MCP tools over stdio
   ernest mcp list [flags]    list the curated MCP server catalog
   ernest mcp add <name>      add a curated MCP server to ernest.json
@@ -1766,21 +1769,44 @@ func cmdMCP(args []string) error {
 // cmdMCPSearch queries the official MCP registry live, so any
 // registered server is discoverable beyond the curated catalog.
 func cmdMCPSearch(args []string) error {
-	fs := flag.NewFlagSet("mcp search", flag.ExitOnError)
-	limit := fs.Int("limit", 20, "max results")
-	registry := fs.String("registry", "", "registry base URL (default: the official registry; env ERNEST_MCP_REGISTRY overrides)")
-	if err := fs.Parse(args); err != nil {
-		return err
+	// Hand-rolled scan so `ernest mcp search time --limit 3` works with
+	// the positional query before the flags.
+	limit := 20
+	registry := ""
+	var rest []string
+	for i := 0; i < len(args); i++ {
+		switch {
+		case args[i] == "--limit" && i+1 < len(args):
+			n, err := strconv.Atoi(args[i+1])
+			if err != nil || n <= 0 {
+				return fmt.Errorf("mcp search: --limit must be a positive integer")
+			}
+			limit = n
+			i++
+		case strings.HasPrefix(args[i], "--limit="):
+			n, err := strconv.Atoi(strings.TrimPrefix(args[i], "--limit="))
+			if err != nil || n <= 0 {
+				return fmt.Errorf("mcp search: --limit must be a positive integer")
+			}
+			limit = n
+		case args[i] == "--registry" && i+1 < len(args):
+			registry = args[i+1]
+			i++
+		case strings.HasPrefix(args[i], "--registry="):
+			registry = strings.TrimPrefix(args[i], "--registry=")
+		default:
+			rest = append(rest, args[i])
+		}
 	}
-	query := strings.Join(fs.Args(), " ")
+	query := strings.Join(rest, " ")
 	if query == "" {
 		return fmt.Errorf("mcp search: what are you looking for? e.g. ernest mcp search postgres")
 	}
-	if *registry == "" {
-		*registry = os.Getenv("ERNEST_MCP_REGISTRY")
+	if registry == "" {
+		registry = os.Getenv("ERNEST_MCP_REGISTRY")
 	}
 	ctx := context.Background()
-	hits, err := mcp.SearchRegistry(ctx, query, *limit, *registry)
+	hits, err := mcp.SearchRegistry(ctx, query, limit, registry)
 	if err != nil {
 		return err
 	}

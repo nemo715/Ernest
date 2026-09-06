@@ -4,6 +4,8 @@ go 1.26.5
 
 require github.com/nemo715/Ernest v0.1.3
 
+replace github.com/nemo715/Ernest => ../../
+
 require (
 	github.com/coder/websocket v1.8.15 // indirect
 	github.com/dustin/go-humanize v1.0.1 // indirect

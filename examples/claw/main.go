@@ -23,6 +23,7 @@ import (
 	"github.com/nemo715/Ernest/agent"
 	"github.com/nemo715/Ernest/core"
 	"github.com/nemo715/Ernest/llm"
+	"github.com/nemo715/Ernest/mcp"
 	"github.com/nemo715/Ernest/server"
 	"github.com/nemo715/Ernest/storage"
 )
@@ -242,9 +243,34 @@ func main() {
 	worker.Tools = append([]*core.Tool{}, core.BuiltinTools...)
 	worker.Tools = append(worker.Tools, core.BrowserTool, listDirTool, readFileTool, writeFileTool, runShellTool)
 	worker.RequireApprovalTools = []string{"run_shell", "write_file"}
+	// MCP hands: CLAW_MCP="filesystem,fetch" attaches catalog servers
+	// (npx/uvx launchers or HTTP endpoints) and merges their tools.
+	if spec := os.Getenv("CLAW_MCP"); strings.TrimSpace(spec) != "" {
+		mcpCtx, mcpCancel := context.WithCancel(context.Background())
+		defer mcpCancel()
+		for _, name := range strings.Split(spec, ",") {
+			name = strings.TrimSpace(name)
+			entry, ok := mcp.LookupCatalog(name)
+			if !ok {
+				log.Fatalf("CLAW_MCP: unknown catalog server %q (ernest mcp list)", name)
+			}
+			tools, _, err := mcp.Attach(mcpCtx, entry, mcp.Options{Name: "claw"})
+			if err != nil {
+				log.Fatalf("mcp %s: %v", name, err)
+			}
+			worker.Tools = append(worker.Tools, tools...)
+			log.Printf("mcp: attached %s (%d tools)", name, len(tools))
+		}
+	}
+	worker.RequireApprovalTools = []string{"run_shell", "write_file"}
 	// HITL resume replays the stored session: the worker needs its own
 	// store even though the server also gets one for /api/sessions.
-	worker.Store = storage.NewInMemoryStore()
+	// SQLite keeps everything recorded across restarts.
+	store, err := storage.NewSQLiteStore("claw.db")
+	if err != nil {
+		log.Fatalf("store: %v", err)
+	}
+	worker.Store = store
 
 	toolNames := make([]string, 0, len(worker.Tools))
 	for _, t := range worker.Tools {
@@ -252,9 +278,11 @@ func main() {
 	}
 
 	srv, err := server.New(server.Options{
-		Agents: []*agent.Agent{worker},
-		Store:  storage.NewInMemoryStore(),
-		Static: "ui",
+		Agents:       []*agent.Agent{worker},
+		Store:        store,
+		Static:       "ui",
+		ReceiptsPath: "claw-receipts.jsonl",
+		FailuresPath: "claw-failures.jsonl",
 	})
 	if err != nil {
 		log.Fatalf("server: %v", err)

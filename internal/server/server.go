@@ -1348,6 +1348,11 @@ func (s *Server) wrapAgent(a *agent.Agent) *agent.Agent {
 		RequireApprovalTools: a.RequireApprovalTools,
 		RedactPatterns:       a.RedactPatterns,
 		RedactReplacement:    a.RedactReplacement,
+		ToolSandbox:          a.ToolSandbox,
+		SessionHistory:       a.SessionHistory,
+		ToolsOnly:            a.ToolsOnly,
+		ToolLimits:           a.ToolLimits,
+		MaxContextTokens:     a.MaxContextTokens,
 	}
 	h := a.Hooks
 	name := a.Name

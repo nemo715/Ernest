@@ -6,6 +6,9 @@ import (
 	"encoding/json"
 	"io"
 	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
 	"sync"
 	"time"
 
@@ -25,7 +28,19 @@ type stdioTransport struct {
 }
 
 func newStdioTransport(command string, args []string, extraEnv []string) (*stdioTransport, error) {
-	cmd := exec.Command(command, args...)
+	// Windows: npx/uvx are .cmd/.bat shims — exec cannot CreateProcess
+	// them directly; route through cmd /C (mirrors toolpacks shell).
+	argv := append([]string{}, args...)
+	if runtime.GOOS == "windows" {
+		if resolved, lerr := exec.LookPath(command); lerr == nil {
+			switch strings.ToLower(filepath.Ext(resolved)) {
+			case ".cmd", ".bat":
+				argv = append([]string{"/C", command}, argv...)
+				command = "cmd"
+			}
+		}
+	}
+	cmd := exec.Command(command, argv...)
 	if len(extraEnv) > 0 {
 		cmd.Env = append(cmd.Environ(), extraEnv...)
 	}
