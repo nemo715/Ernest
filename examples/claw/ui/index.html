@@ -281,15 +281,27 @@ function handleEvent(ev) {
         const t = asstLine.querySelector(".txt");
         t.textContent += ev.delta || "";
         scroll();
+      } else {
+        // A fresh assistant turn inside the same run (e.g. after a tool
+        // call): open a new line instead of dropping the tokens.
+        asstLine = line("asst", "");
+        asstDone = false;
+        asstLine.querySelector(".txt").textContent = ev.delta || "";
+        scroll();
       }
       break;
     case "message.complete":
-      if (asstLine && !asstDone) {
-        const t = asstLine.querySelector(".txt");
+      {
         const c = ev.message ? (ev.message.content || "") : (ev.content || "");
-        t.textContent = termText(c || t.textContent);
-        if (asstLine.querySelector(".caret")) asstLine.querySelector(".caret").remove();
-        asstDone = true; asstLine = null;
+        if (asstLine && !asstDone) {
+          const t = asstLine.querySelector(".txt");
+          t.textContent = termText(c || t.textContent);
+          if (asstLine.querySelector(".caret")) asstLine.querySelector(".caret").remove();
+          asstDone = true; asstLine = null;
+        } else {
+          // Post-tool final answer: render as its own claw line.
+          line("asst", termText(c || ""));
+        }
       }
       break;
     case "tool.call": {
@@ -369,8 +381,18 @@ function handleEvent(ev) {
       const ms = meta.durationMs || r.durationMs || 0;
       setStatus(r.status === "completed" ? "idle" : r.status, ms ? (ms / 1000).toFixed(1) + "s" : "");
       updateBar();
+      let rm = "✓ " + r.status + (ms ? " · " + (ms / 1000).toFixed(1) + "s" : "") + " · " + (tokens.in + tokens.out) + " tokens";
+      // Receipt line: the run's machine-checked guarantees, human-readable.
+      if (r.receipt && r.receipt.checks) {
+        const short = { budgetHeld: "budget", approvalsOk: "approvals", sandboxed: "sandbox", allowlistOk: "contract", denyListOk: "deny", iterationsOk: "iterations", contextFit: "context" };
+        const marks = Object.entries(r.receipt.checks)
+          .map(([k, ok]) => (ok ? "✓" : "✗") + (short[k] || k))
+          .join(" ");
+        rm += "\nreceipt " + String(r.receipt.hash || "").replace("sha256:", "").slice(0, 12) + " [" + marks + "]";
+        (r.receipt.violations || []).forEach(v => { rm += "\n  ✗ " + v; });
+      }
       const d = el("runmeta");
-      d.textContent = "✓ " + r.status + (ms ? " · " + (ms / 1000).toFixed(1) + "s" : "") + " · " + (tokens.in + tokens.out) + " tokens · $" + cost.toFixed(4);
+      d.textContent = rm;
       log.appendChild(d); scroll();
       break;
     }
