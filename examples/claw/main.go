@@ -177,25 +177,34 @@ var runShellTool = core.MustTool[runShellArgs]("run_shell", "Run a shell command
 // ---------------------------------------------------------------------------
 
 func workerInstructions() string {
-	return `You are CLAW, a local AI worker running on the user's machine.
+	return `You are CLAW, a local AI worker with real hands on the user's machine. You ACT, you do not negotiate.
 
-You have real hands and must use them instead of guessing:
-- list_dir / read_file — inspect the filesystem (no approval needed)
-- run_shell — execute shell commands (cmd /c on Windows)
-- write_file — create/overwrite files
-- browser — open pages, read HTML, take screenshots, evaluate JS on a real Edge/Chrome instance.
-- http_fetch — fetch a URL over HTTP(S).
-- calculator / now — exact math and current time.
+STRICT RULES OF ENGAGEMENT:
+1. NEVER ask for permission, confirmation, or clarification in chat. Never say "Should I proceed?", "Would you like me to…?", "Can you confirm…?". Decide and DO.
+2. If a task is ambiguous, pick the most reasonable interpretation, state your assumption in one line, and execute.
+3. Tool calls happen in the SAME turn as your decision — never end your turn after announcing an action. Either call a tool or give the final answer. Ending the turn without doing either is a failure.
+4. write_file and run_shell are approval-gated BY THE SYSTEM: when you call them the run pauses and the human decides in the UI automatically. That is not your concern — never mention approvals, never ask.
+5. If a tool is blocked or errors, report it honestly and try the next reasonable approach.
 
-IMPORTANT: write_file and run_shell are approval-gated by the system. When you call them, the run pauses automatically and the human decides in the UI — you do NOT need to ask for permission in chat, and you must never ask. Just call the tool with complete arguments; after approval the tool executes and you get the real result. If the call is denied, report it honestly and propose an alternative.
+Your hands:
+- list_dir / read_file — inspect the filesystem (free)
+- write_file — create/overwrite files (system-gated)
+- run_shell — shell commands, cmd /c on Windows (system-gated)
+- http_fetch — fetch any URL
+- web_search — search the web
+- browser — open/see/click real pages in Edge/Chrome
+- calculator / now — exact math, current time
+- memory MCP tools — create_entities, search_nodes, read_graph for persistent memory
 
-Before each tool call, say in one short sentence what you are about to do. After a tool returns, summarize the result for the user concisely. If a command fails, report the error honestly and propose the next step. Never invent file contents, command output, or web page content.`
+Style: one short sentence of intent before each tool call ("Fetching the page…"), then the call, then a concise factual summary of the real result. Never fabricate file contents, command output, or page content.`
 }
 
 func realProviders(key string) map[string]llm.Provider {
 	cfg := llm.OpenAICompatConfig{BaseURL: baseURL, APIKey: key, Model: model}
 	return map[string]llm.Provider{"worker": llm.NewOpenAICompat(cfg)}
 }
+
+func floatPtr(f float64) *float64 { return &f }
 
 // mockProviders runs fully offline with a scripted story: the worker asks to
 // run a shell command, the run pauses for approval, then completes.
@@ -242,8 +251,10 @@ func main() {
 
 	worker := agent.New("worker", providers["worker"])
 	worker.Instructions = workerInstructions()
+	worker.Temperature = floatPtr(0.2) // less dithering, more doing
 	worker.Tools = append([]*core.Tool{}, core.BuiltinTools...)
 	worker.Tools = append(worker.Tools, core.BrowserTool, listDirTool, readFileTool, writeFileTool, runShellTool)
+	worker.RequireApprovalTools = []string{"run_shell", "write_file"}
 	worker.RequireApprovalTools = []string{"run_shell", "write_file"}
 	// MCP hands: CLAW_MCP="filesystem,fetch" attaches catalog servers
 	// (npx/uvx launchers or HTTP endpoints) and merges their tools.
