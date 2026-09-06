@@ -68,3 +68,10 @@ examples/quantum-lab/build/*_run.py
 /dist/
 
 bench/industry/sandbox/
+
+# claw runtime artifacts
+examples/claw/*.log
+examples/claw/*.pid
+examples/claw/*.db
+examples/claw/*.jsonl
+examples/claw/*.exe
